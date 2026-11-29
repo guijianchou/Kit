@@ -4,6 +4,12 @@
 
 ## English
 
+### 3.8.1 (2026-11-29)
+
+- **Interface refinements:** place Recent Codex calls above Session activity in AI Usage. Remove WinGet's repeating operation pulse and indeterminate installation animation; keep real percentage progress, show static phase and byte information when the percentage is unknown, and use translucent Mica surfaces with distinct selection and status colors. Simplify the weekly image header to basic system information and display a finding-based stability score using the existing audit deductions; incomplete coverage or missing complete review remains unscored.
+- **Tray theme refresh recovery:** only cache an applied tray theme after Explorer accepts the icon. Recover rejected updates by re-adding the icon and retrying briefly; keep the taskbar system theme as the color source and retain the original black/white icon assets.
+- **Simplified AI reports:** use a consistent Update AI report action for current audit evidence. Weekly report now automatically collects and reviews the latest seven days in Full mode, optionally referencing the latest complete audit ending within the last seven days, preserving its original 2-day, 7-day or 30-day window. Remove the report toolbar options; keep progress, cancellation and retry in the body. The basic environment summary wraps, expanding the header and PNG instead of overflowing; full environment details remain in the Markdown report.
+
 ### 3.8.0 (2026-11-28)
 
 Consolidates all changes since 3.6.8, including the work previously listed under the unreleased 3.6.9 entry.
@@ -1078,6 +1084,12 @@ Consolidates the changes developed in 3.6.4–3.6.8 since the 3.6.3 release.
 ## 中文
 
 ## 更新日志
+
+### 3.8.1（2026-11-29）
+
+- **界面微调**：AI Usage 的 Recent Codex calls 移至 Session activity 上方；WinGet 移除操作卡循环脉冲与未知进度动画，保留真实百分比，未知时静态展示阶段和下载字节，通过半透明 Mica 卡片和选中／状态色呈现层次。周报图像页眉只展示基本系统信息，右侧按现有审计扣分规则显示稳定性评分；覆盖不足或缺少完整复核时不评分。
+- **托盘主题刷新恢复**：Explorer 接受图标后才记录已应用主题；更新失败时重新添加图标并有界重试，避免后续同主题通知被错误跳过。继续按任务栏系统主题选色，保留原有黑白图标资源。
+- **简化 AI 报告入口**：审计统一使用“更新 AI 报告”处理当前证据；点击“周报”自动采集并分析最近七天 Full 报告，可参考最近七天内结束的最新完整审计，保留原扫描的 2 天、7 天或 30 天窗口。移除周报顶栏选项，进度、取消和重试保留在正文。基本环境摘要自动换行，标题区域和 PNG 随内容增高，避免右侧越界；完整环境信息保留在 Markdown 报告中。
 
 ### 3.8.0（2026-11-28）
 

@@ -94,11 +94,10 @@ public sealed partial class AIHubPage
                 _periodReportWindow = new AuditPeriodReportWindow(_settingsWindow);
             }
 
-            // Capture the selected cutoff: later page navigation cannot retarget an open report.
-            var date = DateOnly.FromDateTime(ViewModel.SelectedAuditDate?.Date ?? DateTime.Today);
+            // Weekly reports always cover the current seven days, independently of audit navigation.
+            var date = DateOnly.FromDateTime(DateTime.Today);
             await _periodReportWindow.ShowWeeklyReportAsync((mode, forceRefresh, progress, cancellationToken) =>
-                ViewModel.LoadWindowsStabilityWeeklyReportAsync(mode, date, forceRefresh, progress, cancellationToken), date,
-                (mode, cancellationToken) => ViewModel.ReadSavedWindowsStabilityWeeklyReportAsync(mode, date, cancellationToken));
+                ViewModel.LoadWindowsStabilityWeeklyReportAsync(mode, DateOnly.FromDateTime(DateTime.Today), forceRefresh, progress, cancellationToken), date);
         }
         catch (Exception exception)
         {

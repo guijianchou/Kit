@@ -733,13 +733,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     public string FullScanLabel => "AIHub_FullScanLabel".GetLocalizedOrFallback("Full scan");
 
     /// <summary>Label for the AI deep-analysis action (runs the configured kernel).</summary>
-    public string DeepAnalyzeLabel => CurrentAuditAnalysisAction switch
-    {
-        "view" => PreferChinese() ? "查看 AI 报告" : "View AI report",
-        "update" => PreferChinese() ? "更新 AI 报告" : "Update AI report",
-        "retry" => PreferChinese() ? "重试 AI 分析" : "Retry AI analysis",
-        _ => PreferChinese() ? "生成 AI 报告" : "Generate AI report",
-    };
+    public string DeepAnalyzeLabel => PreferChinese() ? "更新 AI 报告" : "Update AI report";
 
     /// <summary>Explains what the deep-analysis action does and when it is unavailable.</summary>
     public string DeepAnalyzeHint
@@ -754,12 +748,6 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
             if (IsAuditing || IsAiAnalyzing)
             {
                 return "AIHub_DeepAnalyzeHint_Running".GetLocalizedOrFallback("An audit or AI deep analysis is already in progress.");
-            }
-
-            if (CanViewCurrentAiReport)
-            {
-                return PreferChinese() ? "查看已完成的报告，不会再次请求 AI。模型或策略变化时会提示更新。"
-                    : "Open the completed report without another AI request. Changed model or policy settings require an update.";
             }
 
             if (!IsAiUsable)
@@ -1916,7 +1904,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
             lock (_lastAuditEvents)
             {
                 return IsEnabled && !_isAuditing && !_isAiAnalyzing && !_checkingAuditIdentity
-                    && (CanViewCurrentAiReport || ((_lastAuditEvents.Count > 0 || HasAuditData) && _auditAiAvailable()));
+                    && (_lastAuditEvents.Count > 0 || HasAuditData) && _auditAiAvailable();
             }
         }
     }

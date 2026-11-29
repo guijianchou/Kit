@@ -3,7 +3,6 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,9 +23,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
     private readonly FrameworkElement _ownerRoot;
     private readonly AuditPeriodReportView _view;
     private readonly AccessibilitySettings _accessibility = new();
-    private readonly Dictionary<WeeklyReportMode, WindowsStabilityReportDocument> _documents = new();
     private Func<WeeklyReportMode, bool, IProgress<WeeklyReportProgress>, CancellationToken, Task<WindowsStabilityReportDocument>> _load;
-    private Func<WeeklyReportMode, CancellationToken, Task<WindowsStabilityReportDocument>> _readSaved;
     private CancellationTokenSource _generationCancellation;
     private bool _highContrastSubscribed;
     private int _request;
@@ -74,8 +71,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
             _ownerRoot.ActualThemeChanged += OnOwnerThemeChanged;
         }
         _owner.Closed += OnOwnerClosed;
-        _view.RefreshRequested += OnRefreshRequested;
-        _view.ModeChanged += OnModeChanged;
+        _view.RetryRequested += OnRetryRequested;
         _view.CancelRequested += OnCancelRequested;
         _view.ActualThemeChanged += OnViewThemeChanged;
         _view.SizeChanged += OnViewSizeChanged;
@@ -96,42 +92,34 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
 
     internal async Task ShowWeeklyReportAsync(
         Func<WeeklyReportMode, bool, IProgress<WeeklyReportProgress>, CancellationToken, Task<WindowsStabilityReportDocument>> load,
-        DateOnly? reportDate = null,
-        Func<WeeklyReportMode, CancellationToken, Task<WindowsStabilityReportDocument>> readSaved = null)
+        DateOnly? reportDate = null)
     {
         if (IsClosed)
         {
             return;
         }
+        Activate();
+        if (IsLoading)
+        {
+            return;
+        }
         _load = load;
-        _readSaved = readSaved;
         if (_reportDate != reportDate)
         {
             _reportDate = reportDate;
             _request++;
             _generationCancellation?.Cancel();
             _generationCancellation = null;
-            _documents.Clear();
             LoadedDocument = null;
             IsLoading = false;
-            _view.SelectMode(_view.SelectedMode);
+            _view.ResetDocument();
         }
-        Activate();
-
-        // Opening never starts a Full collection or model request. Its button is explicit.
-        if (_view.SelectedMode == WeeklyReportMode.Fast)
-        {
-            await ReloadAsync(forceRefresh: false);
-        }
-        else
-        {
-            await ShowSelectedCachedAsync();
-        }
+        await ReloadAsync();
     }
 
-    private async Task ReloadAsync(bool forceRefresh)
+    private async Task ReloadAsync()
     {
-        if (IsClosed || _load == null)
+        if (IsClosed || IsLoading || _load == null)
         {
             return;
         }
@@ -140,7 +128,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
         using var cancellation = new CancellationTokenSource();
         _generationCancellation = cancellation;
         IsLoading = true;
-        var mode = _view.SelectedMode;
+        const WeeklyReportMode mode = WeeklyReportMode.Full;
         var load = _load;
         bool acceptsServiceProgress = true;
         _view.SetLoading();
@@ -156,7 +144,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
                     _view.SetProgress(value);
                 }
             }));
-            var document = await load(mode, forceRefresh, progress, cancellation.Token);
+            var document = await load(mode, true, progress, cancellation.Token);
             acceptsServiceProgress = false;
             cancellation.Token.ThrowIfCancellationRequested();
             if (IsClosed || request != _request)
@@ -166,7 +154,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
 
             if (document.Data.WeeklySource is { } source && source.Mode != mode)
             {
-                throw new InvalidOperationException("The report source does not match the selected mode.");
+                throw new InvalidOperationException("The weekly report must use independently collected evidence.");
             }
 
             string renderingMessage = Kit.Settings.UI.Services.RuntimeLocalization.EffectiveLanguage == "zh-CN"
@@ -179,7 +167,6 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
                 return;
             }
             LoadedDocument = document;
-            _documents[mode] = document;
             if (document.RefreshFailed)
             {
                 _view.SetFailure();
@@ -197,11 +184,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
             if (!IsClosed && request == _request)
             {
                 ManagedCommon.Logger.LogWarning($"Period report generation failed ({exception.GetType().Name}).");
-                _view.SetFailure(mode == WeeklyReportMode.Fast && LoadedDocument == null
-                    ? (Kit.Settings.UI.Services.RuntimeLocalization.EffectiveLanguage == "zh-CN"
-                        ? "请先完成 7 天扫描，或选择 Full 后生成周报。"
-                        : "Run a 7-day scan first, or select Full and generate a report.")
-                    : null);
+                _view.SetFailure();
             }
         }
         finally
@@ -220,98 +203,13 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
         public void Report(WeeklyReportProgress value) => report(value);
     }
 
-    private async void OnRefreshRequested(object sender, EventArgs args) => await ReloadAsync(forceRefresh: true);
+    private async void OnRetryRequested(object sender, EventArgs args) => await ReloadAsync();
     private void OnCancelRequested(object sender, EventArgs args)
     {
         if (_generationCancellation is not null && IsLoading)
         {
             _view.SetCancelling();
             _generationCancellation.Cancel();
-        }
-    }
-
-    private async void OnModeChanged(object sender, EventArgs args) => await ShowSelectedCachedAsync();
-
-    private async Task ShowSelectedCachedAsync()
-    {
-        if (IsClosed)
-        {
-            return;
-        }
-        int request = ++_request;
-        _generationCancellation?.Cancel();
-        _generationCancellation = null;
-        IsLoading = false;
-        var mode = _view.SelectedMode;
-        var readSaved = _readSaved;
-        LoadedDocument = null;
-        _view.SelectMode(mode);
-        _documents.TryGetValue(mode, out var saved);
-        if (saved == null && readSaved == null)
-        {
-            return;
-        }
-
-        using var cancellation = new CancellationTokenSource();
-        _generationCancellation = cancellation;
-        IsLoading = true;
-        _view.SetLoading();
-        try
-        {
-            await WaitForViewLoadedAsync(cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
-            _view.SetProgress(new WeeklyReportProgress("cache", string.Empty));
-
-            // This delegate is a storage-only read. Never call the generation loader
-            // for Full here: a cache miss must leave the explicit Generate button.
-            if (readSaved != null)
-            {
-                saved = await readSaved(mode, cancellation.Token) ?? saved;
-            }
-            cancellation.Token.ThrowIfCancellationRequested();
-            if (IsClosed || request != _request)
-            {
-                return;
-            }
-            if (saved == null)
-            {
-                _view.SelectMode(mode);
-                return;
-            }
-            if (saved.Data.WeeklySource?.Mode != mode)
-            {
-                throw new InvalidOperationException("The saved report source does not match the selected mode.");
-            }
-            await _view.SetDocumentAsync(saved, cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
-            if (!IsClosed && request == _request)
-            {
-                LoadedDocument = saved;
-                _documents[mode] = saved;
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            if (!IsClosed && request == _request)
-            {
-                _view.SetCancelled();
-            }
-        }
-        catch (Exception exception)
-        {
-            if (!IsClosed && request == _request)
-            {
-                ManagedCommon.Logger.LogWarning($"Saved weekly report display failed ({exception.GetType().Name}).");
-                _view.SetFailure();
-            }
-        }
-        finally
-        {
-            if (request == _request)
-            {
-                IsLoading = false;
-                _generationCancellation = null;
-            }
         }
     }
 
@@ -411,8 +309,7 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
         {
             _ownerRoot.ActualThemeChanged -= OnOwnerThemeChanged;
         }
-        _view.RefreshRequested -= OnRefreshRequested;
-        _view.ModeChanged -= OnModeChanged;
+        _view.RetryRequested -= OnRetryRequested;
         _view.CancelRequested -= OnCancelRequested;
         _view.ActualThemeChanged -= OnViewThemeChanged;
         _view.SizeChanged -= OnViewSizeChanged;
@@ -424,7 +321,6 @@ public sealed partial class AuditPeriodReportWindow : WindowEx
         Activated -= OnActivated;
         SystemBackdrop = null;
         _load = null;
-        _readSaved = null;
     }
 
     [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]

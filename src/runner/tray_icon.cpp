@@ -123,6 +123,10 @@ namespace
     bool double_click_timer_running = false;
     bool double_clicked = false;
     constexpr UINT_PTR tray_click_timer_id = 1;
+    constexpr UINT_PTR tray_refresh_timer_id = 2;
+    constexpr unsigned int tray_refresh_retry_limit = 3;
+    unsigned int tray_refresh_retries = 0;
+    bool tray_icon_update_pending = false;
     POINT tray_icon_click_point;
     std::optional<bool> last_quick_access_state; // Track the last known Quick Access state
 
@@ -264,6 +268,7 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
     case WM_DESTROY:
         theme_listener.DelSystemThemeChangedHandler(&handle_theme_change);
         KillTimer(window, tray_click_timer_id);
+        KillTimer(window, tray_refresh_timer_id);
         double_click_timer_running = false;
         double_clicked = false;
         cancel_settings_window_startup();
@@ -290,12 +295,14 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
         if (theme_adaptive_enabled &&
             (lparam == 0 || _wcsicmp(reinterpret_cast<LPCWSTR>(lparam), L"ImmersiveColorSet") == 0))
         {
+            tray_refresh_retries = 0;
             apply_tray_icon_on_ui_thread(false);
         }
         break;
     case WM_THEMECHANGED:
         if (theme_adaptive_enabled)
         {
+            tray_refresh_retries = 0;
             apply_tray_icon_on_ui_thread(false);
         }
         break;
@@ -309,6 +316,13 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
         handle_tray_command(window, wparam, lparam);
         break;
     case WM_TIMER:
+        if (wparam == tray_refresh_timer_id)
+        {
+            KillTimer(window, tray_refresh_timer_id);
+            ++tray_refresh_retries;
+            apply_tray_icon_on_ui_thread(false);
+            return 0;
+        }
         if (wparam == tray_click_timer_id)
         {
             KillTimer(window, tray_click_timer_id);
@@ -326,8 +340,8 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
     {
         if (!tray_icon_created && s_tray_icon_visible && tray_icon_data.hWnd != nullptr)
         {
+            tray_refresh_retries = 0;
             apply_tray_icon_on_ui_thread(false);
-            tray_icon_created = add_tray_icon_with_retry();
         }
         break;
     }
@@ -463,8 +477,11 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
         {
             if (s_tray_icon_visible && tray_icon_data.hWnd != nullptr)
             {
+                // Explorer restarted, so a cached payload is no longer proof
+                // that this icon exists in the new notification area.
+                tray_icon_created = false;
+                tray_refresh_retries = 0;
                 apply_tray_icon_on_ui_thread(false);
-                tray_icon_created = add_tray_icon_with_retry();
             }
             break;
         }
@@ -536,10 +553,16 @@ namespace
 
     static bool apply_tray_icon_on_ui_thread(bool force_reload)
     {
+        if (force_reload)
+        {
+            tray_refresh_retries = 0;
+        }
         const Theme system_theme = ThemeHelpers::GetSystemTheme();
         const UINT dpi = get_tray_icon_dpi();
 
         if (!force_reload &&
+            !tray_icon_update_pending &&
+            (tray_icon_created || !s_tray_icon_visible) &&
             tray_icon_data.hIcon != nullptr &&
             applied_theme_adaptive == theme_adaptive_enabled &&
             applied_update_available == update_available &&
@@ -590,11 +613,6 @@ namespace
         tray_icon_data.hIcon = new_icon;
         tray_icon_data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
         owned_tray_icon = new_owned ? new_icon : nullptr;
-        applied_system_theme = system_theme;
-        applied_theme_adaptive = effective_adaptive;
-        applied_update_available = update_available;
-        applied_icon_dpi = dpi;
-
         BOOL modify_result = TRUE;
         if (tray_icon_created)
         {
@@ -602,7 +620,34 @@ namespace
             if (!modify_result)
             {
                 Logger::warn(L"apply_tray_icon_on_ui_thread: Shell_NotifyIcon(NIM_MODIFY) failed, error={:#010x}", GetLastError());
+                // Explorer may have discarded the icon during a theme or shell
+                // transition. Re-add the current payload instead of caching a
+                // theme that Explorer never accepted.
+                tray_icon_created = s_tray_icon_visible && add_tray_icon_with_retry();
+                modify_result = tray_icon_created;
             }
+        }
+        else if (s_tray_icon_visible && tray_icon_data.hWnd != nullptr)
+        {
+            tray_icon_created = add_tray_icon_with_retry();
+            modify_result = tray_icon_created;
+        }
+
+        tray_icon_update_pending = modify_result == FALSE;
+        if (!tray_icon_update_pending)
+        {
+            applied_system_theme = system_theme;
+            applied_theme_adaptive = effective_adaptive;
+            applied_update_available = update_available;
+            applied_icon_dpi = dpi;
+            tray_refresh_retries = 0;
+            KillTimer(tray_icon_hwnd, tray_refresh_timer_id);
+        }
+        else if (tray_refresh_retries < tray_refresh_retry_limit && s_tray_icon_visible)
+        {
+            // A repeated notification for the same theme must still retry a
+            // failed publication. The bounded timer also covers a lone event.
+            SetTimer(tray_icon_hwnd, tray_refresh_timer_id, 1000, nullptr);
         }
 
         if (previous_owned != nullptr && previous_owned != new_icon)
@@ -626,6 +671,7 @@ namespace
     {
         if (theme_adaptive_enabled)
         {
+            tray_refresh_retries = 0;
             apply_tray_icon_on_ui_thread(false);
         }
     }
@@ -694,9 +740,8 @@ void start_tray_icon(bool isProcessElevated, bool theme_adaptive)
 
         apply_tray_icon_on_ui_thread(true);
 
-        if (s_tray_icon_visible)
+        if (tray_icon_created)
         {
-            tray_icon_created = add_tray_icon_with_retry();
             // Re-check after NIM_ADD in case the system theme flipped while Explorer
             // was registering the tray icon.
             apply_tray_icon_on_ui_thread(false);
@@ -724,12 +769,18 @@ void set_tray_icon_visible(bool shouldIconBeVisible)
     {
         if (!tray_icon_created && tray_icon_data.hWnd != nullptr)
         {
+            tray_refresh_retries = 0;
             apply_tray_icon_on_ui_thread(false);
-            tray_icon_created = add_tray_icon_with_retry();
         }
     }
     else
     {
+        if (tray_icon_hwnd != nullptr)
+        {
+            KillTimer(tray_icon_hwnd, tray_refresh_timer_id);
+        }
+        tray_refresh_retries = 0;
+        tray_icon_update_pending = false;
         if (tray_icon_created)
         {
             Shell_NotifyIcon(NIM_DELETE, &tray_icon_data);

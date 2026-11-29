@@ -53,7 +53,7 @@ $backups = @{}
 foreach ($name in @('settings.json', 'settings-ui.json', 'settings-placement.json', 'language.json', 'log_settings.json',
     'Winget\settings.json', 'Winget\State\service-state.json', 'AiHub\settings.json', 'AiHub\service-settings.json',
     'AiHub\secrets.dat', 'AiHub\security.md', 'AiHub\chains\security-audit\AGENTS.md',
-    'AiHub\chains\system-optimization\AGENTS.md', 'AiHub\chains\self-test\AGENTS.md',
+    'AiHub\chains\system-optimization\AGENTS.md', 'AiHub\chains\windows-stability-report\AGENTS.md', 'AiHub\chains\self-test\AGENTS.md',
     'AiHub\State\audit_history.json', 'AiHub\State\optimization_history.json',
     'Awake\settings.json', 'LightSwitch\settings.json', 'NetMap\settings.json',
     'Localserver\settings.json', 'UDPtest\settings.json', 'UDPtest\targets.json')) {

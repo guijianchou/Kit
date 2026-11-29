@@ -73,6 +73,174 @@ public sealed class WeeklyReportServiceTests
     }
 
     [TestMethod]
+    public async Task FullUsesEarlierCompletedScanWhenTodaysSnapshotIsIncomplete()
+    {
+        using var fixture = new Fixture();
+        var referenceEnd = End.AddDays(-2);
+        await fixture.Scans.SaveAsync(Audit(referenceEnd), [Raw(referenceEnd.AddHours(-1))]);
+        var pending = Audit(End);
+        pending.AnalysisOutcome = "pending";
+        await fixture.Scans.SaveAsync(pending, [Raw(End.AddHours(-1))]);
+        int collections = 0;
+        int reviews = 0;
+        var service = fixture.Service((start, end, _) =>
+        {
+            collections++;
+            Assert.AreEqual(End.AddDays(-7), start.ToUniversalTime());
+            Assert.AreEqual(End, end.ToUniversalTime());
+            return Task.FromResult(Collection(start, end));
+        }, (input, _, _) =>
+        {
+            reviews++;
+            Assert.IsNotNull(input.Scan);
+            Assert.AreEqual(referenceEnd.UtcDateTime, input.Scan.Audit.ScanEnd);
+            Assert.AreEqual(referenceEnd.AddDays(-7).UtcDateTime, input.Scan.Audit.ScanStart);
+            Assert.AreEqual("ok", input.Scan.Audit.AnalysisOutcome);
+            Assert.AreEqual(End.AddHours(-1), input.Events.Single().Time.ToUniversalTime(), "Report evidence must come from the new collection, not the older reference.");
+            return Task.FromResult(Review());
+        });
+
+        var report = await service.LoadAsync(WeeklyReportMode.Full, true, End, "en-US");
+        Assert.AreEqual(1, collections);
+        Assert.AreEqual(1, reviews);
+        Assert.AreEqual(End.AddDays(-7).UtcDateTime, report.StartUtc);
+        Assert.AreEqual(End.UtcDateTime, report.EndUtc);
+        Assert.AreEqual(referenceEnd.UtcDateTime, report.Data.WeeklySource!.ScanEndUtc);
+        Assert.AreEqual(referenceEnd.AddDays(-7).UtcDateTime, report.Data.WeeklySource.ScanStartUtc);
+        Assert.AreEqual("pending", (await fixture.Scans.LoadAsync(End))!.Audit.AnalysisOutcome, "Legacy Fast lookup must retain its same-date behavior.");
+    }
+
+    [TestMethod]
+    public async Task FullWithoutAnyScanStillCollectsAndReviewsTheCurrentWeek()
+    {
+        using var fixture = new Fixture();
+        int collections = 0;
+        int reviews = 0;
+        var service = fixture.Service((start, end, _) =>
+        {
+            collections++;
+            Assert.AreEqual(TimeSpan.FromDays(7), end - start);
+            return Task.FromResult(Collection(start, end));
+        }, (input, _, _) =>
+        {
+            reviews++;
+            Assert.IsNull(input.Scan);
+            Assert.AreEqual(1, input.Events.Count);
+            return Task.FromResult(Review());
+        });
+
+        var report = await service.LoadAsync(WeeklyReportMode.Full, true, End, "en-US");
+        Assert.AreEqual(1, collections);
+        Assert.AreEqual(1, reviews);
+        Assert.AreEqual(string.Empty, report.Data.WeeklySource!.ScanId);
+        Assert.IsNull(report.Data.WeeklySource.ScanStartUtc);
+        Assert.IsNull(report.Data.WeeklySource.ScanEndUtc);
+        Assert.IsTrue(report.Data.CurrentComplete);
+    }
+
+    [TestMethod]
+    public async Task FullReferenceChoosesLatestCompleteHistoryOverOlderRawSnapshot()
+    {
+        using var fixture = new Fixture();
+        var complete = Audit(End.AddDays(-1));
+        var incomplete = Audit(End);
+        incomplete.EvidenceIncomplete = true;
+        var scans = new WeeklyScanSnapshotStore(Path.Combine(fixture.Directory, "references"),
+            () => [Audit(End.AddDays(-4)), incomplete, complete], () => End);
+        var savedEnd = End.AddDays(-3);
+        await scans.SaveAsync(Audit(savedEnd), [Raw(savedEnd.AddHours(-1))]);
+
+        var reference = await scans.LoadReferenceAsync(End);
+        Assert.IsNotNull(reference);
+        Assert.AreEqual(complete.ScanEnd, reference.Audit.ScanEnd);
+        Assert.IsFalse(reference.RawEventsAvailable, "History-only references must not claim retained raw evidence.");
+        Assert.AreEqual(0, reference.Events.Count);
+        complete.AnalysisOutcome = "failed";
+        Assert.AreEqual("ok", reference.Audit.AnalysisOutcome, "A reference must detach mutable history objects.");
+        Assert.IsTrue((await scans.LoadAsync(End))!.Audit.EvidenceIncomplete, "Fast must retain its same-date lookup instead of selecting another day's reference.");
+    }
+
+    [TestMethod]
+    [DataRow(2)]
+    [DataRow(30)]
+    public async Task FullReferencesRecentCompletedAuditRegardlessOfItsOriginalDuration(int days)
+    {
+        using var fixture = new Fixture();
+        DateTimeOffset referenceEnd = End.AddDays(-1);
+        var reference = Audit(referenceEnd);
+        reference.ScanStart = referenceEnd.AddDays(-days).UtcDateTime;
+        reference.CollectionProfile = null; // Legacy records have no reliable scan-command provenance.
+        var older = Audit(End.AddDays(-2));
+        var scans = new WeeklyScanSnapshotStore(Path.Combine(fixture.Directory, "duration-reference"), () => [older, reference], () => End);
+        int collections = 0;
+        int reviews = 0;
+        using var service = new WeeklyReportService(fixture.Storage, scans,
+            collect: (start, end, _) =>
+            {
+                collections++;
+                Assert.AreEqual(End.AddDays(-7), start.ToUniversalTime());
+                Assert.AreEqual(End, end.ToUniversalTime());
+                return Task.FromResult(Collection(start, end));
+            },
+            review: (input, _, _) =>
+            {
+                reviews++;
+                Assert.IsNotNull(input.Scan);
+                Assert.AreEqual(reference.ScanStart, input.Scan.Audit.ScanStart);
+                Assert.AreEqual(reference.ScanEnd, input.Scan.Audit.ScanEnd);
+                Assert.IsNull(input.Scan.Audit.CollectionProfile);
+                Assert.IsFalse(input.Scan.RawEventsAvailable);
+                Assert.AreEqual(1, input.Events.Count, "Reference findings must not replace independent current-week evidence.");
+                return Task.FromResult(Review());
+            },
+            identity: _ => Task.FromResult("fixture-identity"), utcNow: () => End);
+
+        var report = await service.LoadAsync(WeeklyReportMode.Full, true, End, "en-US");
+        Assert.AreEqual(1, collections);
+        Assert.AreEqual(1, reviews);
+        Assert.AreEqual(End.AddDays(-7).UtcDateTime, report.StartUtc);
+        Assert.AreEqual(End.UtcDateTime, report.EndUtc);
+        Assert.AreEqual(reference.ScanStart, report.Data.WeeklySource!.ScanStartUtc);
+        Assert.AreEqual(reference.ScanEnd, report.Data.WeeklySource.ScanEndUtc);
+    }
+
+    [TestMethod]
+    public async Task FullReferenceRejectsUnfinishedExpiredFutureAndInvalidWindows()
+    {
+        using var fixture = new Fixture();
+        var invalid = new List<AuditResult>();
+        foreach (string outcome in new[] { "pending", "partial", "failed", "cancelled", "skipped" })
+        {
+            var audit = Audit(End.AddHours(-1));
+            audit.AnalysisOutcome = outcome;
+            invalid.Add(audit);
+        }
+
+        var missing = Audit(End.AddHours(-1));
+        missing.EvidenceIncomplete = true;
+        invalid.Add(missing);
+        invalid.Add(Audit(End.AddDays(-7)));
+        invalid.Add(Audit(End.AddDays(-8)));
+        invalid.Add(Audit(End.AddSeconds(1)));
+        foreach (DateTime? start in new DateTime?[] { null, End.UtcDateTime, End.AddHours(1).UtcDateTime })
+        {
+            var audit = Audit(End);
+            audit.ScanStart = start;
+            invalid.Add(audit);
+        }
+
+        var noEnd = Audit(End);
+        noEnd.ScanEnd = null;
+        invalid.Add(noEnd);
+
+        var scans = new WeeklyScanSnapshotStore(Path.Combine(fixture.Directory, "invalid-references"), () => invalid, () => End);
+        var pending = Audit(End);
+        pending.AnalysisOutcome = "pending";
+        await scans.SaveAsync(pending, [Raw(End.AddHours(-1))]);
+        Assert.IsNull(await scans.LoadReferenceAsync(End));
+    }
+
+    [TestMethod]
     public async Task FastMissingScanDoesNotSilentlyCollectOrInvokeAi()
     {
         using var fixture = new Fixture();

@@ -101,13 +101,60 @@ public sealed class WeeklyScanSnapshotStore
             var saved = Read(PathFor(requestedEnd));
             if (saved is not null && Compatible(saved.Audit, requestedEnd)) return saved;
             var audit = _history().Where(item => Compatible(item, requestedEnd)).OrderByDescending(item => item.ScanEnd).FirstOrDefault();
-            if (audit is null) return null;
-            var json = JsonSerializer.Serialize(audit, AIHubLibJsonContext.Default.AuditResult);
-            var copy = JsonSerializer.Deserialize(json, AIHubLibJsonContext.Default.AuditResult)!;
-            string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
-            return new(1, id, Utc(audit.Timestamp), copy, []) { RawEventsAvailable = false };
+            return audit is null ? null : FromHistory(audit);
         }
         finally { gate.Release(); }
+    }
+
+    /// <summary>Finds the latest complete audit ending within the report week, preserving its original scan window as reference only.</summary>
+    public Task<WeeklyScanSnapshot?> LoadReferenceAsync(DateTimeOffset requestedEnd, CancellationToken cancellationToken = default)
+        => Task.Run(() => LoadReferenceCoreAsync(requestedEnd, cancellationToken), cancellationToken);
+
+    private async Task<WeeklyScanSnapshot?> LoadReferenceCoreAsync(DateTimeOffset requestedEnd, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (requestedEnd > _utcNow().AddMinutes(1) || requestedEnd < _utcNow().AddDays(-30)) return null;
+        var gate = Gates.GetOrAdd(Path.GetFullPath(_directory), _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            Prune();
+            var audit = _history().Where(item => IsCompletedReference(item, requestedEnd))
+                .OrderByDescending(item => Utc(item.ScanEnd!.Value)).ThenByDescending(item => Utc(item.Timestamp)).FirstOrDefault();
+            WeeklyScanSnapshot? latest = audit is null ? null : FromHistory(audit);
+            // A seven-day rolling window can intersect eight local calendar dates.
+            // Inspect only their bounded snapshots; never collect missing raw evidence.
+            for (int days = 0; days <= 7; days++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var saved = Read(PathFor(requestedEnd.AddDays(-days)));
+                if (saved is null || !IsCompletedReference(saved.Audit, requestedEnd)) continue;
+                if (latest is null || Utc(saved.Audit.ScanEnd!.Value) > Utc(latest.Audit.ScanEnd!.Value)
+                    || (Utc(saved.Audit.ScanEnd!.Value) == Utc(latest.Audit.ScanEnd!.Value)
+                        && Utc(saved.Audit.Timestamp) >= Utc(latest.Audit.Timestamp))) latest = saved;
+            }
+            return latest;
+        }
+        finally { gate.Release(); }
+    }
+
+    private bool IsCompletedReference(AuditResult audit, DateTimeOffset requestedEnd)
+    {
+        // Historic audit records do not distinguish Full scan from a separately
+        // completed AI review. Use their recorded completeness and actual window,
+        // never infer a seven-day duration or a scan-command provenance.
+        if (audit.ScanStart is not { } start || audit.ScanEnd is not { } finish) return false;
+        DateTime end = Utc(finish);
+        return Utc(start) < end && end > requestedEnd.UtcDateTime.AddDays(-7) && end <= requestedEnd.UtcDateTime
+            && end >= _utcNow().UtcDateTime.AddDays(-30) && !audit.EvidenceIncomplete && audit.AnalysisOutcome == "ok";
+    }
+
+    private static WeeklyScanSnapshot FromHistory(AuditResult audit)
+    {
+        var json = JsonSerializer.Serialize(audit, AIHubLibJsonContext.Default.AuditResult);
+        var copy = JsonSerializer.Deserialize(json, AIHubLibJsonContext.Default.AuditResult)!;
+        string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
+        return new(1, id, Utc(audit.Timestamp), copy, []) { RawEventsAvailable = false };
     }
 
     public static bool IsStabilityChannel(string channel) => channel is "System" or "Application" or "Setup";

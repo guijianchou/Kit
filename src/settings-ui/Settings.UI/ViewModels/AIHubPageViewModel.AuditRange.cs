@@ -49,9 +49,6 @@ public sealed partial class AIHubPageViewModel
     public bool CanSelectAuditRange => IsEnabled && !_disposed;
 
     private int SelectedAuditRangeDays => _selectedScopeIndex switch { 1 => 7, 2 => 30, _ => 2 };
-    private bool CanViewCurrentAiReport => HasAiReport && !_fluentAiReportPartial && !_auditReportNeedsRefresh
-        && _lastAuditAnalysisAttempt is not ("failed" or "cancelled" or "partial");
-
     internal static string ResolveAuditAnalysisAction(bool hasReport, bool incomplete, bool changed) =>
         incomplete ? "retry" : hasReport ? changed ? "update" : "view" : "generate";
 

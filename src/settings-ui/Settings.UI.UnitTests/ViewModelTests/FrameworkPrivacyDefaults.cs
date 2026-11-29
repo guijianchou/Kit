@@ -330,13 +330,74 @@ namespace ViewModelTests
             StringAssert.Contains(trayIcon, "PowerToysDark.ico");
             Assert.IsFalse(trayIcon.Contains("LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED", StringComparison.Ordinal), "File-loaded monochrome tray icons must not combine LR_LOADFROMFILE with LR_SHARED.");
 
-            var startTrayIndex = trayIcon.IndexOf("void start_tray_icon(", StringComparison.Ordinal);
-            var subscribeIndex = trayIcon.IndexOf("theme_listener.AddSystemThemeChangedHandler(&handle_theme_change);", startTrayIndex, StringComparison.Ordinal);
-            var addIconIndex = trayIcon.IndexOf("tray_icon_created = add_tray_icon_with_retry();", startTrayIndex, StringComparison.Ordinal);
-            var postAddRecheckIndex = trayIcon.IndexOf("apply_tray_icon_on_ui_thread(false);", addIconIndex, StringComparison.Ordinal);
+            // Read the relevant bodies so a missing marker produces an assertion,
+            // and a matching call in another method cannot satisfy startup order.
+            static string ReadBlock(string source, string marker)
+            {
+                int start = source.LastIndexOf(marker, StringComparison.Ordinal);
+                Assert.IsTrue(start >= 0, $"Missing production block: {marker}");
+                int opening = source.IndexOf('{', start);
+                Assert.IsTrue(opening >= 0, $"Missing opening brace: {marker}");
+                int depth = 0;
+                for (int index = opening; index < source.Length; index++)
+                {
+                    if (source[index] == '{')
+                    {
+                        depth++;
+                    }
+                    else if (source[index] == '}' && --depth == 0)
+                    {
+                        return source.Substring(start, index - start + 1);
+                    }
+                }
+
+                Assert.Fail($"Unbalanced production block: {marker}");
+                return string.Empty;
+            }
+
+            var startTray = ReadBlock(trayIcon, "void start_tray_icon(");
+            var subscribeIndex = startTray.IndexOf("theme_listener.AddSystemThemeChangedHandler(&handle_theme_change);", StringComparison.Ordinal);
+            var initialApplyIndex = startTray.IndexOf("apply_tray_icon_on_ui_thread(true);", StringComparison.Ordinal);
+            var successfulAddIndex = startTray.IndexOf("if (tray_icon_created)", StringComparison.Ordinal);
+            var postAddRecheck = ReadBlock(startTray, "if (tray_icon_created)");
             Assert.IsTrue(
-                startTrayIndex >= 0 && subscribeIndex > startTrayIndex && addIconIndex > subscribeIndex && postAddRecheckIndex > addIconIndex,
-                "start_tray_icon must register the theme listener before adding the tray icon and re-check system theme after NIM_ADD.");
+                subscribeIndex >= 0 && initialApplyIndex > subscribeIndex && successfulAddIndex > initialApplyIndex,
+                "start_tray_icon must subscribe before the initial apply and re-sample only after successful publication.");
+            StringAssert.Contains(postAddRecheck, "apply_tray_icon_on_ui_thread(false);", "A theme change during the initial NIM_ADD must be re-sampled after success.");
+            Assert.IsFalse(
+                startTray.Remove(successfulAddIndex, postAddRecheck.Length).Contains("apply_tray_icon_on_ui_thread(false);", StringComparison.Ordinal),
+                "Failed initialization must use bounded recovery instead of immediately retrying outside the success branch.");
+
+            foreach (var caller in new[] { startTray, ReadBlock(trayIcon, "void set_tray_icon_visible("), ReadBlock(trayIcon, "LRESULT __stdcall tray_icon_window_proc(") })
+            {
+                Assert.IsFalse(
+                    caller.Contains("add_tray_icon_with_retry()", StringComparison.Ordinal) || caller.Contains("Shell_NotifyIcon(NIM_ADD", StringComparison.Ordinal),
+                    "Startup, visibility and Explorer recovery must not repeat the publication already owned by apply_tray_icon_on_ui_thread.");
+            }
+
+            var apply = ReadBlock(trayIcon, "static bool apply_tray_icon_on_ui_thread(bool force_reload)");
+            var cacheCheck = ReadBlock(apply, "if (!force_reload &&");
+            StringAssert.Contains(cacheCheck, "!tray_icon_update_pending &&", "A pending publication must bypass the theme cache.");
+            StringAssert.Contains(cacheCheck, "(tray_icon_created || !s_tray_icon_visible) &&", "A visible icon must have a successful shell registration before reusing its cached payload.");
+            StringAssert.Contains(
+                ReadBlock(apply, "else if (s_tray_icon_visible && tray_icon_data.hWnd != nullptr)"),
+                "modify_result = tray_icon_created;",
+                "Initial add and recovery must pass their actual publication result to the shared cache decision.");
+            StringAssert.Contains(
+                ReadBlock(apply, "if (!modify_result)"),
+                "modify_result = tray_icon_created;",
+                "A failed modification must use the actual re-add result when deciding whether publication succeeded.");
+            var successfulPublication = ReadBlock(apply, "if (!tray_icon_update_pending)");
+            var pendingIndex = apply.IndexOf("tray_icon_update_pending = modify_result == FALSE;", StringComparison.Ordinal);
+            Assert.IsTrue(
+                pendingIndex >= 0 && pendingIndex < apply.IndexOf(successfulPublication, StringComparison.Ordinal),
+                "Publication outcome must be recorded before deciding whether the applied cache can advance.");
+            var outsideSuccess = apply.Replace(successfulPublication, string.Empty, StringComparison.Ordinal);
+            foreach (var assignment in new[] { "applied_system_theme = system_theme;", "applied_theme_adaptive = effective_adaptive;", "applied_update_available = update_available;", "applied_icon_dpi = dpi;" })
+            {
+                StringAssert.Contains(successfulPublication, assignment);
+                Assert.IsFalse(outsideSuccess.Contains(assignment, StringComparison.Ordinal), "Failed publication must not advance the applied icon cache.");
+            }
 
             StringAssert.Contains(themeListener, "CloseHandle(hEvent);");
             var armIndex = themeListener.IndexOf("RegNotifyChangeKeyValue(", StringComparison.Ordinal);

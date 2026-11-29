@@ -137,8 +137,10 @@ public sealed partial class WeeklyReportService : IDisposable, IAsyncDisposable
             var saved = await _storage.ReadLatestAsync(mode, end, language, cancellationToken).ConfigureAwait(false);
             try
             {
-                progress?.Report(new("scan", "读取已保存的七天扫描 / Reading saved seven-day scan"));
-                var scan = await _scans.LoadAsync(end, cancellationToken).ConfigureAwait(false);
+                progress?.Report(new("scan", "读取已保存的扫描参考 / Reading saved scan reference"));
+                var scan = mode == WeeklyReportMode.Full
+                    ? await _scans.LoadReferenceAsync(end, cancellationToken).ConfigureAwait(false)
+                    : await _scans.LoadAsync(end, cancellationToken).ConfigureAwait(false);
                 if (mode == WeeklyReportMode.Fast && scan is null)
                     throw new InvalidOperationException("此日期没有可复用的七天扫描，请选择 Full 周报。 / No saved seven-day scan is available for this date. Select Full report.");
                 var finish = mode == WeeklyReportMode.Fast ? new DateTimeOffset(WeeklyScanSnapshotStore.Utc(scan!.Audit.ScanEnd!.Value)).ToLocalTime() : end.ToLocalTime();

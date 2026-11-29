@@ -115,6 +115,7 @@ try {
     $compilerArgs.Add('/out:"' + (Join-Path $RuntimeRoot "$testName.dll") + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'AiHubUxSmoke.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'WindowsStabilityUiChecks.cs') + '"')
+    $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'WindowsStabilityEnvironmentChecks.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'ShellPaletteChecks.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'NavigationPanePersistenceChecks.cs') + '"')
     foreach ($file in Get-ChildItem -LiteralPath $RuntimeRoot -Filter '*.dll' -File) {

@@ -191,6 +191,10 @@ public sealed partial class WingetViewModel
 
     public bool HasOperationProgressText => !string.IsNullOrWhiteSpace(OperationProgressText);
 
+    // Only a percentage reported by WinGet should produce a moving progress bar.
+    // Unknown installer progress remains visible as a static phase/status message.
+    public bool HasDeterminateOperationProgress => IsBusy && !IsProgressIndeterminate;
+
     private static string FormatProgressBytes(ulong bytes)
     {
         string[] units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
@@ -281,6 +285,7 @@ public sealed partial class WingetViewModel
         PublishValue(nameof(NextCheckText), NextCheckText);
         PublishValue(nameof(Progress), Progress);
         PublishValue(nameof(IsProgressIndeterminate), IsProgressIndeterminate);
+        PublishValue(nameof(HasDeterminateOperationProgress), HasDeterminateOperationProgress);
         PublishValue(nameof(OperationProgressText), OperationProgressText);
         PublishValue(nameof(HasOperationProgressText), HasOperationProgressText);
         PublishValue(nameof(OperationText), OperationText);

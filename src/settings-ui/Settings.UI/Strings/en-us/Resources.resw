@@ -4479,7 +4479,7 @@ Usage reported for {10}/{11} route attempts. Unreported usage is excluded. Conne
   <data name="AIHub_Fluent_ScanRange.Header" xml:space="preserve"><value>Time range</value></data>
   <data name="AIHub_Fluent_FullChannels.Content" xml:space="preserve"><value>Include Security and Firewall logs (requires administrator)</value></data>
   <data name="AIHub_Fluent_AuditHistory.Content" xml:space="preserve"><value>Audit history</value></data>
-  <data name="AIHub_WeeklyReport.Content" xml:space="preserve"><value>Stability weekly report</value></data>
+  <data name="AIHub_WeeklyReport.Content" xml:space="preserve"><value>Weekly report</value></data>
   <data name="AIHub_WeeklyLoading" xml:space="preserve"><value>Reading audit history…</value></data>
   <data name="AIHub_Inventory_Growth" xml:space="preserve"><value>Up {0} since the previous scan</value></data>
   <data name="AIHub_Inventory_Shrink" xml:space="preserve"><value>Down {0} since the previous scan</value></data>

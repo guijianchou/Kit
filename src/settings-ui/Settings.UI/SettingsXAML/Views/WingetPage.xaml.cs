@@ -38,7 +38,6 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
     private bool filtersExpanded;
     private bool narrowTableColumns;
     private bool resizingDetailsPane;
-    private bool operationPulseRunning;
     private double inlinePaneLength = 420;
     private long openPaneLengthCallbackToken;
     private ContentDialog activeDialog;
@@ -96,6 +95,8 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
     public Style GlyphStyle(string tone) => (Style)Resources["Winget" + tone + "GlyphStyle"];
 
     public Style StripeStyle(string tone) => (Style)Resources["Winget" + tone + "StripeStyle"];
+
+    public Style OperationCardStyle(string tone) => (Style)Resources["Winget" + tone + "OperationCardStyle"];
 
     public string WorkspaceGlyph(int tab) => tab switch
     {
@@ -155,13 +156,11 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
         RefreshEnabledState();
         UpdateVisibility();
         ApplyPrimaryActionPalette((WingetWorkspace)ViewModel.ActiveTabIndex);
-        UpdateOperationPulse();
     }
 
     protected override void OnNavigatedFrom(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         currentPage = false;
-        StopOperationPulse();
         activeDialog?.Hide();
         CloseDetailsPane();
         FiltersFlyout.Hide();
@@ -175,7 +174,6 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
         UpdateWorkspaceLayout();
         ResizeDetailsPane();
         ApplyPrimaryActionPalette((WingetWorkspace)ViewModel.ActiveTabIndex);
-        UpdateOperationPulse();
     }
 
     private void OnActualThemeChanged(FrameworkElement sender, object args)
@@ -220,7 +218,6 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
         }
 
         ApplyListItemTemplate();
-        UpdateOperationPulse();
 
         if (WingetDetailsHost.IsPaneOpen)
         {
@@ -277,31 +274,6 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
         }
 
         return ThemeBrushHelper.GetBrush(fallbackAppKey, null, ActualTheme);
-    }
-
-    private void UpdateOperationPulse()
-    {
-        bool shouldPulse = IsLoaded && !disposed && ViewModel.IsBusy;
-        if (shouldPulse == operationPulseRunning)
-        {
-            return;
-        }
-
-        operationPulseRunning = shouldPulse;
-        if (shouldPulse)
-        {
-            KitMotionHelper.StartPulseRing(OperationPulseRing, 32d, maxScale: 1.48f, startOpacity: 0.34f, durationMs: 1700);
-        }
-        else
-        {
-            KitMotionHelper.StopPulseRing(OperationPulseRing);
-        }
-    }
-
-    private void StopOperationPulse()
-    {
-        operationPulseRunning = false;
-        KitMotionHelper.StopPulseRing(OperationPulseRing);
     }
 
     private void ApplyListItemTemplate()
@@ -533,7 +505,6 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
-        StopOperationPulse();
         ViewModel.SetPageActive(false);
     }
 
@@ -560,7 +531,6 @@ public sealed partial class WingetPage : NavigablePage, IRefreshablePage, ILiveL
 
         disposed = true;
         currentPage = false;
-        StopOperationPulse();
         activeDialog?.Hide();
         CloseDetailsPane();
         FiltersFlyout.Hide();

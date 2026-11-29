@@ -309,7 +309,8 @@ internal static class AiHubUxSmoke
         await pending.Initialization;
         await WaitUntil(() => pending.PoliciesLoaded && !pending.IsBusy);
         Require(pending.CanEditPolicies && !string.IsNullOrWhiteSpace(pending.SecurityAuditPolicyContent)
-            && !string.IsNullOrWhiteSpace(pending.OptimizationPolicyContent),
+            && !string.IsNullOrWhiteSpace(pending.OptimizationPolicyContent)
+            && !string.IsNullOrWhiteSpace(pending.WeeklyReportPolicyContent),
             "Policy requests made during initialization must finish without another visit or request.");
         Require(!pending.HasUnsavedPolicyChanges, "Loading policies must not create draft changes.");
         Log("Policy request during pending initialization PASS");
@@ -336,7 +337,8 @@ internal static class AiHubUxSmoke
         await operation;
         await WaitUntil(() => pending.PoliciesLoaded && !pending.IsBusy);
         Require(pending.CanEditPolicies && !string.IsNullOrWhiteSpace(pending.SecurityAuditPolicyContent)
-            && !string.IsNullOrWhiteSpace(pending.OptimizationPolicyContent) && !pending.HasUnsavedPolicyChanges,
+            && !string.IsNullOrWhiteSpace(pending.OptimizationPolicyContent)
+            && !string.IsNullOrWhiteSpace(pending.WeeklyReportPolicyContent) && !pending.HasUnsavedPolicyChanges,
             "A policy request during another operation must finish after it becomes idle without a second request.");
         Log("Policy request during another service operation PASS");
     }
@@ -356,20 +358,35 @@ internal static class AiHubUxSmoke
         Require(panel != null && panel.Visibility == Visibility.Visible && panel.ActualWidth > 0 && panel.ActualHeight > 0,
             "The first Task policies selection must render its panel without switching away and back.");
         Require(editor != null && !editor.IsReadOnly && vm.AiHub.CanEditPolicies, "Disabled AI service must still permit local policy editing.");
-        Require(vm.AiHub.TaskPolicyIndex == 0 && !string.IsNullOrWhiteSpace(editor.Text)
+        Require(vm.AiHub.TaskPolicyIndex == 0 && vm.AiHub.IsSecurityAuditPolicyTab
+            && vm.AiHub.CurrentPolicyFilePath.EndsWith(Path.Combine("security-audit", "AGENTS.md"), StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(editor.Text)
             && NormalizeNewlines(editor.Text) == NormalizeNewlines(vm.AiHub.SecurityAuditPolicyContent),
             "The first visible editor must contain the saved Security audit policy.");
         Require(!vm.AiHub.HasUnsavedPolicyChanges, "Initial policy editor synchronization must not create unsaved changes.");
-        Require(policies.Items.Count == 2, "Task policies must expose only Security audit and Optimization.");
+        Require(policies.Items.Count == 3, "Task policies must expose exactly Security audit, Optimization and Weekly report.");
         string saved = vm.AiHub.CurrentPolicyContent;
         string draft = saved + "\n<!-- UI smoke draft; never saved -->";
         editor.Text = draft;
         Require(vm.AiHub.IsCurrentPolicyDirty && vm.AiHub.SaveActivePolicyCommand.CanExecute(null), "A task draft must enable Save while AI is disabled.");
         policies.SelectedIndex = 1;
-        Require(vm.AiHub.IsOptimizationPolicyTab && vm.AiHub.CurrentPolicyFilePath.EndsWith(Path.Combine("system-optimization", "AGENTS.md"), StringComparison.OrdinalIgnoreCase), "Optimization must select its own task policy.");
+        Require(vm.AiHub.TaskPolicyIndex == 1 && vm.AiHub.IsOptimizationPolicyTab
+            && vm.AiHub.CurrentPolicyFilePath.EndsWith(Path.Combine("system-optimization", "AGENTS.md"), StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(editor.Text)
+            && NormalizeNewlines(editor.Text) == NormalizeNewlines(vm.AiHub.OptimizationPolicyContent),
+            "Optimization must select its own saved task policy.");
         string optimizationSaved = vm.AiHub.CurrentPolicyContent;
         string optimizationDraft = optimizationSaved + "\n<!-- Independent optimization draft; never saved -->";
         editor.Text = optimizationDraft;
+        policies.SelectedIndex = 2;
+        Require(vm.AiHub.TaskPolicyIndex == 2 && vm.AiHub.IsWeeklyReportPolicyTab
+            && vm.AiHub.CurrentPolicyFilePath.EndsWith(Path.Combine("windows-stability-report", "AGENTS.md"), StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(editor.Text)
+            && NormalizeNewlines(editor.Text) == NormalizeNewlines(vm.AiHub.WeeklyReportPolicyContent),
+            "Weekly report must select its own saved task policy.");
+        string weeklySaved = vm.AiHub.CurrentPolicyContent;
+        string weeklyDraft = weeklySaved + "\n<!-- Independent weekly report draft; never saved -->";
+        editor.Text = weeklyDraft;
         policies.SelectedIndex = 0;
         Require(NormalizeNewlines(editor.Text) == NormalizeNewlines(draft), "Switching task policies must display the unsaved audit draft.");
         vm.AiHub.DiscardActivePolicyCommand.Execute(null);
@@ -379,15 +396,22 @@ internal static class AiHubUxSmoke
         Require(NormalizeNewlines(editor.Text) == NormalizeNewlines(optimizationDraft) && vm.AiHub.IsCurrentPolicyDirty,
             "Discarding the audit draft must preserve the independent optimization draft.");
         vm.AiHub.DiscardActivePolicyCommand.Execute(null);
-        Require(NormalizeNewlines(editor.Text) == NormalizeNewlines(optimizationSaved) && !vm.AiHub.HasUnsavedPolicyChanges,
-            "Discarding both drafts must leave the policy editor clean.");
+        Require(NormalizeNewlines(editor.Text) == NormalizeNewlines(optimizationSaved) && !vm.AiHub.IsCurrentPolicyDirty,
+            "Discarding the optimization draft must restore its saved content.");
+        policies.SelectedIndex = 2;
+        Require(NormalizeNewlines(editor.Text) == NormalizeNewlines(weeklyDraft) && vm.AiHub.IsCurrentPolicyDirty,
+            "Discarding audit and optimization drafts must preserve the independent weekly report draft.");
+        vm.AiHub.DiscardActivePolicyCommand.Execute(null);
+        Require(NormalizeNewlines(editor.Text) == NormalizeNewlines(weeklySaved) && !vm.AiHub.HasUnsavedPolicyChanges,
+            "Discarding all three drafts must leave the policy editor clean.");
+        policies.SelectedIndex = 1;
         await Navigate(typeof(GeneralPage));
         await Navigate(typeof(AIHubPage));
         Require(ReferenceEquals(NavigationService.Frame.Content, page), "Policy revisit must exercise the cached page.");
         Require(vm.ActiveTabIndex == 2 && panel.Visibility == Visibility.Visible && editor.ActualHeight > 0
             && NormalizeNewlines(editor.Text) == NormalizeNewlines(optimizationSaved),
             "Returning to the cached Task policies page must retain its selected policy and visible content.");
-        Log("Policy first-selection rendering, disabled-service editing, two task policies, per-file drafts and cached revisit PASS");
+        Log("Policy first-selection rendering, disabled-service editing, exactly three task policies, per-file drafts and cached revisit PASS");
     }
 
     private static List<TempFileInfo> InjectCandidates(AIHubPageViewModel vm)
@@ -1588,6 +1612,19 @@ internal static class AiHubUxSmoke
             vm.FullScanRangeIndex = 1;
             await WaitUntil(() => !vm.IsAuditing && !vm.IsAiAnalyzing);
             Require(modelCalls == 1, "Quick refresh and period navigation must reuse evidence without automatically invoking AI.");
+
+            int collectedBeforeUpdate = collectionCalls;
+            int analyzedBeforeUpdate = modelCalls;
+            bool chinese = RuntimeLocalization.EffectiveLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            Require(vm.DeepAnalyzeLabel == (chinese ? "更新 AI 报告" : "Update AI report")
+                && vm.DeepAnalyzeCommand.CanExecute(null), "The audit action must consistently offer Update AI report.");
+            vm.DeepAnalyzeCommand.Execute(null);
+            await WaitUntil(() => modelCalls > analyzedBeforeUpdate && !vm.IsAiAnalyzing);
+            Require(collectionCalls == collectedBeforeUpdate && analyzedEvents.Count == 2,
+                "Updating an existing complete report must enter analysis with cached evidence rather than merely open the report or reread logs.");
+            available = false;
+            Require(!vm.DeepAnalyzeCommand.CanExecute(null), "A retained report must not enable Update while AI is unavailable.");
+            available = true;
 
             foreach (string mode in new[] { "partial", "throw", "cancel" })
             {

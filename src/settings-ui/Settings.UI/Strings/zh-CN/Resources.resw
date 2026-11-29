@@ -4214,7 +4214,7 @@ Main 尝试 {3} · Fallback 尝试 {4} · 任务总耗时 {5:N1} 秒
   <data name="AiHub_ConfigurationLoading.AutomationProperties.Name" xml:space="preserve">
     <value>正在加载 AI 服务设置</value>
   </data>
-  <data name="AIHub_WeeklyReport.Content" xml:space="preserve"><value>稳定性周报</value></data>
+  <data name="AIHub_WeeklyReport.Content" xml:space="preserve"><value>周报</value></data>
   <data name="AIHub_WeeklyLoading" xml:space="preserve"><value>正在读取审计历史…</value></data>
   <data name="AIHub_Inventory_Growth" xml:space="preserve"><value>比上次扫描增加 {0}</value></data>
   <data name="AIHub_Inventory_Shrink" xml:space="preserve"><value>比上次扫描减少 {0}</value></data>

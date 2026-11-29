@@ -31,9 +31,10 @@ public sealed partial class AIHubPageViewModel
         IProgress<WeeklyReportProgress> progress,
         CancellationToken cancellationToken)
     {
+        bool currentWindow = date >= DateOnly.FromDateTime(DateTime.Today);
         Task writes = Task.WhenAll(_weeklyScanWriteTask, _auditHistoryWriteTask);
         await writes.WaitAsync(cancellationToken);
-        DateTimeOffset end = WeeklyReportEnd(date);
+        DateTimeOffset end = currentWindow ? DateTimeOffset.Now : WeeklyReportEnd(date);
         _weeklyReportService ??= new WeeklyReportService(scans: _weeklyScanStore);
         return await _weeklyReportService.LoadAsync(mode, forceRefresh, end,
             RuntimeLocalization.EffectiveLanguage, progress, cancellationToken);

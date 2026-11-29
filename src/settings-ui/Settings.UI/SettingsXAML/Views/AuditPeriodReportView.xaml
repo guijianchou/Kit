@@ -58,11 +58,10 @@
         <Grid x:Name="ReportRoot" Background="{ThemeResource ReportCanvasWashBrush}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="48" />
-                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <Border x:Name="ReportChrome" Grid.RowSpan="2" Background="{ThemeResource ReportChromeSurfaceBrush}" />
+            <Border x:Name="ReportChrome" Background="{ThemeResource ReportChromeSurfaceBrush}" />
             <Grid x:Name="ReportTitleBar" Height="48" Background="Transparent"
                 AutomationProperties.AutomationId="AIHub_PeriodReportTitleBar">
                 <Grid x:Name="TitleBarContent" Margin="18,0,150,0" ColumnSpacing="10" VerticalAlignment="Center">
@@ -73,39 +72,7 @@
                         AutomationProperties.AutomationId="AIHub_PeriodReportTitle" />
                 </Grid>
             </Grid>
-            <Border x:Name="ReportToolbar" Grid.Row="1" Padding="16,0,16,10" BorderBrush="{ThemeResource ReportChromeStrokeBrush}" BorderThickness="0,0,0,1">
-                <controls:WrapPanel HorizontalSpacing="7" VerticalSpacing="7">
-                    <ComboBox x:Name="ModeSelector" MinWidth="100" SelectedIndex="0" SelectionChanged="OnModeSelectionChanged"
-                        AutomationProperties.AutomationId="AIHub_WeeklyReportMode">
-                        <ComboBoxItem x:Name="FastModeItem" Content="Fast" />
-                        <ComboBoxItem x:Name="FullModeItem" Content="Full" />
-                    </ComboBox>
-                    <Border Background="{ThemeResource ReportChromeChipBrush}" BorderBrush="{ThemeResource ReportChromeStrokeBrush}"
-                        BorderThickness="1" CornerRadius="6" Padding="9,6" Margin="0,0,3,0" VerticalAlignment="Center">
-                        <TextBlock x:Name="PeriodChip" FontSize="12" services:TypographyResources.BaseFontSize="12"
-                            Foreground="{ThemeResource ReportChromeSecondaryBrush}" AutomationProperties.AutomationId="AIHub_PeriodReportChip" />
-                    </Border>
-                    <Button x:Name="RefreshButton" Style="{StaticResource ReportCommandStyle}" Click="OnRefreshClick"
-                        AutomationProperties.AutomationId="AIHub_RefreshPeriodReportButton">
-                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE72C;" FontSize="13" /><TextBlock x:Name="RefreshLabel" /></StackPanel>
-                    </Button>
-                    <Button x:Name="OpenImageButton" Style="{StaticResource ReportCommandStyle}" Click="OnOpenImageClick" IsEnabled="False"
-                        AutomationProperties.AutomationId="AIHub_OpenReportImageButton">
-                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE8A7;" FontSize="13" /><TextBlock x:Name="OpenImageLabel" /></StackPanel>
-                    </Button>
-                    <Button x:Name="FitButton" Style="{StaticResource ReportCommandStyle}" Click="OnFitClick" IsEnabled="False"
-                        AutomationProperties.AutomationId="AIHub_FitReportImageButton">
-                        <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon x:Name="FitIcon" Glyph="&#xE740;" FontSize="13" /><TextBlock x:Name="FitLabel" /></StackPanel>
-                    </Button>
-                    <ProgressRing x:Name="LoadingRing" IsActive="False" Width="20" Height="20" Margin="4,0" Visibility="Collapsed"
-                        Foreground="{ThemeResource ReportChromeSecondaryBrush}" />
-                    <Button x:Name="CancelButton" Style="{StaticResource ReportCommandStyle}" Click="OnCancelClick" Visibility="Collapsed"
-                        AutomationProperties.AutomationId="AIHub_CancelWeeklyReportButton">
-                        <TextBlock x:Name="CancelLabel" />
-                    </Button>
-                </controls:WrapPanel>
-            </Border>
-            <Grid Grid.Row="2">
+            <Grid Grid.Row="1">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -142,16 +109,24 @@
                         </Grid>
                         <ProgressBar x:Name="GenerationProgress" IsIndeterminate="False" Visibility="Collapsed" Height="3"
                             AutomationProperties.AutomationId="AIHub_WeeklyReportGenerationProgress" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="RetryButton" Style="{StaticResource ReportCommandStyle}" Click="OnRetryClick" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="AIHub_RetryWeeklyReportButton">
+                                <TextBlock x:Name="RetryLabel" />
+                            </Button>
+                            <Button x:Name="CancelButton" Style="{StaticResource ReportCommandStyle}" Click="OnCancelClick" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="AIHub_CancelWeeklyReportButton">
+                                <TextBlock x:Name="CancelLabel" />
+                            </Button>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </Grid>
-            <Border x:Name="ReportFooter" Grid.Row="3" Background="{ThemeResource ReportFooterSurfaceBrush}" BorderBrush="{ThemeResource ReportFooterStrokeBrush}"
+            <Border x:Name="ReportFooter" Grid.Row="2" Background="{ThemeResource ReportFooterSurfaceBrush}" BorderBrush="{ThemeResource ReportFooterStrokeBrush}"
                 BorderThickness="0,1,0,0" Padding="16,9,16,10" AutomationProperties.AutomationId="AIHub_PeriodReportFooter">
                 <StackPanel Spacing="4">
                     <TextBlock x:Name="ReportStatus" FontSize="11" services:TypographyResources.BaseFontSize="11" TextWrapping="Wrap"
                         Foreground="{ThemeResource TextFillColorPrimaryBrush}" AutomationProperties.AutomationId="AIHub_PeriodReportStatus" />
-                    <TextBlock x:Name="ModeDescription" FontSize="11" services:TypographyResources.BaseFontSize="11" TextWrapping="Wrap"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="AIHub_WeeklyReportModeDescription" />
                     <controls:WrapPanel HorizontalSpacing="16" VerticalSpacing="3">
                         <TextBlock x:Name="ReportSources" FontSize="10" services:TypographyResources.BaseFontSize="10"
                             TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

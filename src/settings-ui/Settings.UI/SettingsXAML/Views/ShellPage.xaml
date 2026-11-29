@@ -1011,31 +1011,6 @@
                                                 </Border>
                                             </StackPanel>
 
-                                            <!-- Current Session Timeline -->
-                                            <StackPanel Spacing="6">
-                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                    <Ellipse Width="7" Height="7" Fill="{ThemeResource KitUsageCpuBrush}" VerticalAlignment="Center" />
-                                                    <TextBlock
-                                                        x:Uid="Shell_AiUsageTimelineSectionTitle"
-                                                        services:RuntimeLocalization.Uid="Shell_AiUsageTimelineSectionTitle"
-                                                        FontSize="{ThemeResource KitFontSize13}"
-                                                        services:TypographyResources.BaseFontSize="13"
-                                                        FontWeight="SemiBold" />
-                                                </StackPanel>
-                                                <StackPanel x:Name="AiUsageSessionEventsPanel" Spacing="5" />
-                                                <Border
-                                                    x:Name="AiUsageNoSessionEventsCard"
-                                                    Style="{StaticResource KitSubtleSurfaceStyle}">
-                                                    <TextBlock
-                                                        x:Uid="Shell_AiUsageNoSessionEvents"
-                                                        services:RuntimeLocalization.Uid="Shell_AiUsageNoSessionEvents"
-                                                        FontSize="{ThemeResource KitFontSize12}"
-                                                        services:TypographyResources.BaseFontSize="12"
-                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                        TextWrapping="Wrap" />
-                                                </Border>
-                                            </StackPanel>
-
                                             <!-- Persisted Recent Calls -->
                                             <StackPanel Spacing="6">
                                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -1054,6 +1029,31 @@
                                                     <TextBlock
                                                         x:Uid="Shell_AiUsageNoRecentCalls"
                                                         services:RuntimeLocalization.Uid="Shell_AiUsageNoRecentCalls"
+                                                        FontSize="{ThemeResource KitFontSize12}"
+                                                        services:TypographyResources.BaseFontSize="12"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                        TextWrapping="Wrap" />
+                                                </Border>
+                                            </StackPanel>
+
+                                            <!-- Current Session Timeline -->
+                                            <StackPanel Spacing="6">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <Ellipse Width="7" Height="7" Fill="{ThemeResource KitUsageCpuBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock
+                                                        x:Uid="Shell_AiUsageTimelineSectionTitle"
+                                                        services:RuntimeLocalization.Uid="Shell_AiUsageTimelineSectionTitle"
+                                                        FontSize="{ThemeResource KitFontSize13}"
+                                                        services:TypographyResources.BaseFontSize="13"
+                                                        FontWeight="SemiBold" />
+                                                </StackPanel>
+                                                <StackPanel x:Name="AiUsageSessionEventsPanel" Spacing="5" />
+                                                <Border
+                                                    x:Name="AiUsageNoSessionEventsCard"
+                                                    Style="{StaticResource KitSubtleSurfaceStyle}">
+                                                    <TextBlock
+                                                        x:Uid="Shell_AiUsageNoSessionEvents"
+                                                        services:RuntimeLocalization.Uid="Shell_AiUsageNoSessionEvents"
                                                         FontSize="{ThemeResource KitFontSize12}"
                                                         services:TypographyResources.BaseFontSize="12"
                                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"

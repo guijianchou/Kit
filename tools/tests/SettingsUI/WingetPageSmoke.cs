@@ -778,6 +778,7 @@ internal static class WingetPageSmoke
                         Require(GetField<CancellationTokenSource>(vm, "pageLifetime") == null, "Stable enabled layout must not start page polling.");
                         AssertWorkspaceBounds(page, $"{theme}-{size.Item1}-{workspace}");
                         Require(page.ActualTheme == theme, "Workspace must inherit shell theme.");
+                        AssertBatchSelectionPresentation(page);
                         await CaptureShell($"winget-{theme}-{size.Item1}-{workspace}-full-shell.png");
                     }
                     vm.ActiveTabIndex = (int)WingetWorkspace.Updates;
@@ -803,6 +804,7 @@ internal static class WingetPageSmoke
                             vm.ViewModeIndex = mode;
                             await Settle();
                             AssertWorkspaceBounds(page, $"{theme}-{size.Item1}-view{mode}");
+                            AssertBatchSelectionPresentation(page);
                             await CaptureShell($"winget-{theme}-{size.Item1}-view{mode}-full-shell.png");
                         }
                     }
@@ -1037,6 +1039,23 @@ internal static class WingetPageSmoke
         }
     }
 
+    private static void AssertBatchSelectionPresentation(WingetPage page)
+    {
+        var vm = page.ViewModel;
+        var items = (ListViewBase)page.FindName(vm.ViewModeIndex == 2 ? "PackageTiles" : "PackagesList");
+        int inspected = 0;
+        foreach (var row in vm.DisplayPackages)
+        {
+            if (items.ContainerFromItem(row) is not FrameworkElement container) continue;
+            var surface = Descendants(container).OfType<Border>().SingleOrDefault(border => border.Name == "BatchSelectionSurface");
+            Require(surface != null && !surface.IsHitTestVisible &&
+                surface.Visibility == (row.IsSelected ? Visibility.Visible : Visibility.Collapsed),
+                "Batch highlighting must follow the checkbox state, preserve pointer access and remain separate from focused package selection.");
+            inspected++;
+        }
+        Require(vm.DisplayPackages.Count == 0 || inspected > 0, "Selection presentation must inspect a realized package row.");
+    }
+
     private static async Task VerifySemanticPresentation(WingetPage page)
     {
         var vm = page.ViewModel;
@@ -1044,6 +1063,7 @@ internal static class WingetPageSmoke
         var readinessGlyph = (FontIcon)page.FindName("ReadinessGlyph");
         var operationBadge = (Border)page.FindName("OperationBadge");
         var operationGlyph = (FontIcon)page.FindName("OperationGlyph");
+        var operationCard = (Border)page.FindName("WingetOperationCard");
         ElementTheme originalTheme = page.RequestedTheme;
         try
         {
@@ -1065,12 +1085,15 @@ internal static class WingetPageSmoke
                 await Settle();
                 Require(vm.OperationTone == "Accent" && ReferenceEquals(operationBadge.Style, page.BadgeStyle("Accent")),
                     "Running operations must show an active state.");
+                Require(ReferenceEquals(operationCard.Style, page.OperationCardStyle("Accent")),
+                    "The operation surface must retain the running state's subtle accent in " + theme + ".");
                 foreach (var outcome in new[] { (State: "Succeeded", Tone: "Success"), (State: "NeedsVerification", Tone: "Warning"), (State: "Failed", Tone: "Error") })
                 {
                     Apply(vm, Snapshot() with { Queue = new[] { item with { State = outcome.State } } });
                     await Settle();
                     Require(vm.OperationTone == outcome.Tone && ReferenceEquals(operationBadge.Style, page.BadgeStyle(outcome.Tone)) &&
-                        ReferenceEquals(operationGlyph.Style, page.GlyphStyle(outcome.Tone)) && operationGlyph.Glyph == vm.OperationGlyph,
+                        ReferenceEquals(operationGlyph.Style, page.GlyphStyle(outcome.Tone)) && operationGlyph.Glyph == vm.OperationGlyph &&
+                        ReferenceEquals(operationCard.Style, page.OperationCardStyle(outcome.Tone)),
                         "Operation outcome " + outcome.State + " must update the existing semantic badge and glyph.");
                 }
                 Apply(vm, Snapshot() with { Queue = new[] { item with { State = "Failed" }, item with { Id = "fixture-presentation-later", State = "Succeeded" } } });
@@ -1110,7 +1133,7 @@ internal static class WingetPageSmoke
                 await Settle();
                 Require(shell.ActualTheme == theme && page.ActualTheme == theme,
                     "Progress captures must use one consistent shell and page theme.");
-                Require(!bar.IsIndeterminate && bar.Value == 25 && text.Text == "25% · 5 MiB / 20 MiB" && text.Visibility == Visibility.Visible,
+                Require(!bar.IsIndeterminate && bar.Visibility == Visibility.Visible && bar.Value == 25 && text.Text == "25% · 5 MiB / 20 MiB" && text.Visibility == Visibility.Visible,
                     "Downloads must show the actual percentage and transferred/total bytes outside collapsed details.");
                 Require(vm.OperationDescription.Contains(WingetViewModel.L("Phase_Downloading"), StringComparison.Ordinal), "The current package must expose its download stage.");
                 await CaptureShell($"winget-download-progress-{theme}.png");
@@ -1119,21 +1142,21 @@ internal static class WingetPageSmoke
                 await Settle();
                 Apply(vm, snapshot with { Phase = "Installing", ProgressPercent = null, BytesDownloaded = null, BytesRequired = null });
                 await Settle();
-                Require(bar.IsIndeterminate && bar.Value == 0 && !text.Text.Contains("100", StringComparison.Ordinal) && !text.Text.Contains("MiB", StringComparison.Ordinal)
-                    && text.Text == WingetViewModel.L("InstallerProgressUnavailable"),
-                    "Installation without reported percentage must reset download completion and show an explicit indeterminate stage.");
+                Require(!bar.IsIndeterminate && bar.Visibility == Visibility.Collapsed && bar.Value == 0 && !text.Text.Contains("100", StringComparison.Ordinal) && !text.Text.Contains("MiB", StringComparison.Ordinal)
+                    && text.Text == WingetViewModel.L("InstallerProgressUnavailable") && text.Visibility == Visibility.Visible,
+                    "Installation without reported percentage must clear stale progress and show a static installer status without an animated bar.");
                 await CaptureShell($"winget-install-progress-{theme}.png");
 
                 Apply(vm, snapshot with { Phase = "Installing", ProgressPercent = 61 });
                 await Settle();
-                Require(!bar.IsIndeterminate && bar.Value == 61 && text.Text == "61%", "A reported installation percentage must appear in the same progress surface.");
+                Require(!bar.IsIndeterminate && bar.Visibility == Visibility.Visible && bar.Value == 61 && text.Text == "61%", "A reported installation percentage must appear in the same progress surface.");
 
                 Apply(vm, snapshot with { Phase = "Downloading", ProgressPercent = null });
                 await Settle();
-                Require(bar.IsIndeterminate && text.Text == WingetViewModel.L("DownloadProgressPending"), "A new package must not inherit the previous package's byte count or percentage.");
+                Require(!bar.IsIndeterminate && bar.Visibility == Visibility.Collapsed && text.Text == WingetViewModel.L("DownloadProgressPending"), "A new package must show a static pending status without the previous package's byte count or percentage.");
                 Apply(vm, snapshot with { Phase = "Downloading", ProgressPercent = null, BytesDownloaded = 5UL * 1024 * 1024 });
                 await Settle();
-                Require(bar.IsIndeterminate && text.Text.Contains("5 MiB", StringComparison.Ordinal) && !text.Text.Contains('%'), "A download with unknown total size shows its transferred amount without inventing a percentage.");
+                Require(!bar.IsIndeterminate && bar.Visibility == Visibility.Collapsed && text.Text.Contains("5 MiB", StringComparison.Ordinal) && !text.Text.Contains('%'), "A download with unknown total size shows its transferred amount without an animated bar or invented percentage.");
                 Apply(vm, snapshot with { Phase = "Cancelling", ProgressPercent = null });
                 await Settle();
                 Require(!vm.CanCancelOperation && vm.OperationDescription.Contains(WingetViewModel.L("Phase_Cancelling"), StringComparison.Ordinal), "Cancellation remains a pending request until native completion.");
@@ -1141,7 +1164,7 @@ internal static class WingetPageSmoke
 
             Apply(vm, Snapshot());
             await Settle();
-            Require(text.Text.Length == 0 && !vm.HasOperationProgressText, "Finished operations must clear live progress text.");
+            Require(text.Text.Length == 0 && !vm.HasOperationProgressText && bar.Visibility == Visibility.Collapsed, "Finished operations must clear live progress text and hide the progress bar.");
         }
         finally
         {
@@ -1150,7 +1173,7 @@ internal static class WingetPageSmoke
             Apply(vm, Snapshot());
             await Settle();
         }
-        Log("Download bytes/percent, installation known/unknown progress, stage transitions and queue resets in Light/Dark PASS");
+        Log("Real download/install percentages, static unknown-progress status, stage transitions and queue resets in Light/Dark PASS");
     }
 
     private static async Task VerifyRepeatedStatusStability(WingetPage page)

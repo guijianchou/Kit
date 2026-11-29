@@ -32,7 +32,7 @@ public static partial class WindowsStabilityDashboardRenderer
 {
     public const int ImageWidth = 1800;
     public const int ImageHeight = 3100;
-    public const int RenderRevision = 6;
+    public const int RenderRevision = 8;
     private const string PaletteResourceKey = "WindowsStabilityDashboardPalette";
     private const uint Ink = 0xFF172235;
     private const uint Muted = 0xFF63748E;
@@ -60,21 +60,22 @@ public static partial class WindowsStabilityDashboardRenderer
         }
         cancellationToken.ThrowIfCancellationRequested();
         var canvas = Build(data, monthly, dark, english);
+        int imageHeight = checked((int)Math.Ceiling(canvas.Height));
         AutomationProperties.SetAccessibilityView(canvas, AccessibilityView.Raw);
         renderHost.Children.Add(canvas);
         try
         {
-            canvas.Measure(new Size(ImageWidth, ImageHeight));
-            canvas.Arrange(new Rect(0, 0, ImageWidth, ImageHeight));
+            canvas.Measure(new Size(ImageWidth, imageHeight));
+            canvas.Arrange(new Rect(0, 0, ImageWidth, imageHeight));
             canvas.UpdateLayout();
             await NextFrameAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var bitmap = new RenderTargetBitmap();
 
             // Explicit output dimensions keep the persisted image independent of desktop scale.
-            await bitmap.RenderAsync(canvas, ImageWidth, ImageHeight);
+            await bitmap.RenderAsync(canvas, ImageWidth, imageHeight);
             cancellationToken.ThrowIfCancellationRequested();
-            if (bitmap.PixelWidth != ImageWidth || bitmap.PixelHeight != ImageHeight)
+            if (bitmap.PixelWidth != ImageWidth || bitmap.PixelHeight != imageHeight)
             {
                 throw new InvalidOperationException("The report bitmap did not render at its required dimensions.");
             }
@@ -87,7 +88,7 @@ public static partial class WindowsStabilityDashboardRenderer
             using var stream = new InMemoryRandomAccessStream();
             var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
             encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
-                ImageWidth, ImageHeight, 96, 96, pixels);
+                ImageWidth, checked((uint)imageHeight), 96, 96, pixels);
             await encoder.FlushAsync();
             cancellationToken.ThrowIfCancellationRequested();
             var png = new byte[checked((int)stream.Size)];
@@ -96,7 +97,7 @@ public static partial class WindowsStabilityDashboardRenderer
                 await reader.LoadAsync(checked((uint)png.Length));
                 reader.ReadBytes(png);
             }
-            return new(png, ImageWidth, ImageHeight);
+            return new(png, ImageWidth, imageHeight);
         }
         finally
         {
@@ -129,7 +130,8 @@ public static partial class WindowsStabilityDashboardRenderer
             IsHitTestVisible = false, UseLayoutRounding = true,
         };
         canvas.Resources[PaletteResourceKey] = new DashboardPalette(dark, english);
-        Header(canvas, data, monthly);
+        double headerGrowth = Header(canvas, data, monthly);
+        int contentStart = canvas.Children.Count;
         Metrics(canvas, data);
         DailyChart(canvas, data);
         TimelineChart(canvas, data);
@@ -148,39 +150,59 @@ public static partial class WindowsStabilityDashboardRenderer
         string sourceNote = origin + L(canvas, " 缺失不等于零；无完整基线不推断趋势。依据、来源与完整建议见同版 Markdown。",
             " Missing is not zero; trends require a complete baseline. Evidence, sources and full advice are in the matching Markdown.");
         Text(canvas, sourceNote, Margin + 18, 3051, ContentWidth - 36, 17, Muted, height: 32);
+        if (headerGrowth > 0)
+        {
+            // Grow the image with the environment text instead of clipping it or
+            // letting it overlap the assessment card and the charts below.
+            foreach (var child in canvas.Children.Skip(contentStart))
+            {
+                double top = Canvas.GetTop(child);
+                Canvas.SetTop(child, (double.IsNaN(top) ? 0 : top) + headerGrowth);
+            }
+            canvas.Height += headerGrowth;
+        }
         return canvas;
     }
 
-    private static void Header(Canvas canvas, WindowsStabilityReportData data, bool monthly)
+    private static double Header(Canvas canvas, WindowsStabilityReportData data, bool monthly)
     {
         bool dark = IsDark(canvas);
         uint titleColor = dark ? White : Ink;
         uint secondaryColor = dark ? 0xFFB9C7D9 : Muted;
         uint machineColor = dark ? 0xFF91A6BF : Muted;
-        uint gradeColor = dark ? 0xFFFFCB78 : 0xFF8B5709;
-        Box(canvas, 0, 0, ImageWidth, 220, dark ? 0xFF172333 : 0xF2EDF3FA);
-        Box(canvas, 0, 214, ImageWidth, 6, Teal);
+        var background = Box(canvas, 0, 0, ImageWidth, 220, dark ? 0xFF172333 : 0xF2EDF3FA);
+        var accent = Box(canvas, 0, 214, ImageWidth, 6, Teal);
         string title = monthly ? L(canvas, "Windows 系统稳定性月报", "Windows Stability · Monthly Report")
             : L(canvas, "Windows 系统稳定性周报", "Windows Stability · Weekly Report");
         Text(canvas, title, Margin, 28, 1260, IsEnglish(canvas) ? 42 : 48, titleColor, bold: true, height: 68);
         Text(canvas, L(canvas, $"本期 {data.Start:yyyy-MM-dd HH:mm} — {data.End:yyyy-MM-dd HH:mm}  ·  事件时间 {data.Start:zzz}",
             $"Current {data.Start:yyyy-MM-dd HH:mm} — {data.End:yyyy-MM-dd HH:mm}  ·  Event time {data.Start:zzz}"), Margin, 103, 1270, 22, secondaryColor, height: 35);
-        Text(canvas, Plain(data.Machine, L(canvas, "环境信息未采集", "Environment information was not collected")), Margin, 145, 1270, 19, machineColor, height: 48, maxLines: 2);
+        var environment = Text(canvas, BasicEnvironment(data.Machine, IsEnglish(canvas)), Margin, 145, 1270, 19, machineColor, height: double.NaN, maxLines: 0);
+        environment.Name = "EnvironmentInformation";
+        environment.TextTrimming = TextTrimming.None;
+
+        // Wrap also breaks a long CPU name without spaces. Measure every line
+        // of the bounded basic summary before placing the charts.
+        environment.Measure(new Size(environment.Width, double.PositiveInfinity));
+        environment.Height = Math.Ceiling(environment.DesiredSize.Height);
+        double headerGrowth = Math.Max(0, 145 + environment.Height + 27 - 220);
+        background.Height += headerGrowth;
+        Canvas.SetTop(accent, 214 + headerGrowth);
         Box(canvas, 1390, 26, 366, 166, dark ? 0xFF26364D : 0xF2E4ECF7, 16, dark ? 0xFF435975 : 0xFFB7C9DF);
-        Text(canvas, L(canvas, "稳定性结论", "Stability assessment"), 1413, 40, 320, 18, secondaryColor, height: 28);
-        string grade = Plain(data.Grade, L(canvas, "未知", "Unknown"));
-        string coverage = data.CurrentComplete ? L(canvas, "本期覆盖完整", "Current coverage complete") : L(canvas, "本期覆盖受限", "Current coverage limited");
-        if (IsEnglish(canvas))
-        {
-            Text(canvas, grade, 1413, 78, 320, 26, gradeColor, bold: true, height: 38);
-            Text(canvas, coverage, 1413, 119, 320, 18, titleColor, bold: true, height: 28);
-        }
-        else
-        {
-            Text(canvas, grade, 1412, 82, 98, Math.Min(56, 91.0 / grade.Length), gradeColor, bold: true, height: 66);
-            Text(canvas, coverage, 1516, 77, 214, 24, titleColor, bold: true, height: 65, maxLines: 2);
-        }
-        Text(canvas, Plain(data.GradeBasis, L(canvas, "分级依据未提供", "No assessment basis supplied")), 1413, 151, 320, 16, secondaryColor, height: 30);
+        Text(canvas, L(canvas, "稳定性评分", "Stability score"), 1413, 40, 320, 18, secondaryColor, height: 28);
+        var score = ReviewScore(data);
+
+        // Match the audit health bands: good >= 80, warning >= 60, critical < 60.
+        uint scoreColor = score is null ? Muted : score.Score >= 80 ? Green : score.Score >= 60 ? Orange : Red;
+        Text(canvas, score is { } value ? value.Score.ToString(CultureInfo.InvariantCulture) + " / 100" : L(canvas, "未知", "Unknown"),
+            1413, 70, 320, 46, scoreColor, bold: true, height: 66).Name = "StabilityScore";
+        string basis = score is { } scored
+            ? L(canvas, $"按复核发现计分 · 高 {scored.High} / 中 {scored.Medium} / 低 {scored.Low}",
+                $"Finding-based · H {scored.High} / M {scored.Medium} / L {scored.Low}")
+            : data.CurrentComplete ? L(canvas, "缺少完整复核，暂不评分", "Complete review required")
+                : L(canvas, "本期覆盖受限，暂不评分", "Limited coverage; not scored");
+        Text(canvas, basis, 1413, 144, 320, 16, secondaryColor, height: 44, maxLines: 2).Name = "StabilityScoreBasis";
+        return headerGrowth;
     }
 
     private static void Metrics(Canvas canvas, WindowsStabilityReportData data)
@@ -305,7 +327,7 @@ public static partial class WindowsStabilityDashboardRenderer
         Text(canvas, subtitle, Margin + 25, y + 62, ContentWidth - 50, subtitleSize, Muted, height: 34);
     }
 
-    private static void Box(Canvas canvas, double x, double y, double width, double height, uint fill, double radius = 0, uint? stroke = null)
+    private static Border Box(Canvas canvas, double x, double y, double width, double height, uint fill, double radius = 0, uint? stroke = null)
     {
         var border = new Border { Width = Math.Max(0, width), Height = Math.Max(0, height), Background = ThemeBrush(canvas, fill), CornerRadius = new CornerRadius(radius) };
         if (stroke is { } value)
@@ -314,6 +336,7 @@ public static partial class WindowsStabilityDashboardRenderer
             border.BorderThickness = new Thickness(1.5);
         }
         Add(canvas, border, x, y);
+        return border;
     }
 
     private static TextBlock Text(Canvas canvas, string? value, double x, double y, double width, double size,

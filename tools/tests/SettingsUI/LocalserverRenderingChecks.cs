@@ -25,7 +25,7 @@ using Microsoft.UI.Xaml.Media;
 
 internal static class LocalserverRenderingChecks
 {
-    internal static async Task Run(string report)
+    internal static async Task Run(string report, bool isolatedCatalog = false)
     {
         NavigationService.Navigate(typeof(LocalserverPage));
         var page = (LocalserverPage)NavigationService.Frame.Content;
@@ -34,6 +34,10 @@ internal static class LocalserverRenderingChecks
         await WaitForLoaded(page);
         Require(!viewModel.IsEnabled && !viewModel.HasActiveServices,
             "Localserver rendering fixture requires the module and services to remain stopped.");
+        if (isolatedCatalog)
+        {
+            await CheckInitialCatalogGate(viewModel, report);
+        }
 
         var originalSelection = viewModel.SelectedLine;
         var originalEnvironmentLine = Field(viewModel, "_environmentCheckLine");
@@ -96,7 +100,7 @@ internal static class LocalserverRenderingChecks
             // This represents a completed check. Navigation should cancel only work
             // still in flight, retaining a valid result until its normal expiry.
             SetField(viewModel, "_environmentCheckLine", selected);
-            Require(NavigationService.Navigate(typeof(DashboardPage)), "Could not leave Localserver.");
+            Require(NavigationService.Navigate(typeof(GeneralPage)), "Could not leave Localserver.");
             await WaitForLoaded((FrameworkElement)NavigationService.Frame.Content);
             Require(ReferenceEquals(Field(viewModel, "_environmentCheckLine"), selected),
                 "Leaving Localserver discarded a completed environment check.");
@@ -148,6 +152,7 @@ internal static class LocalserverRenderingChecks
 
             await CheckThemes(page, rows, scroll, selected, additions[0], expectedRows, containers, report);
             await CheckEnabledReturn(page, rows, scroll, selected, expectedRows, containers);
+            await CheckBatchedLogReturn(page, selected, report);
             File.AppendAllText(report,
                 "Localserver cached return: disabled and enabled, same page/VM/collection/rows/containers, selected editor and scroll retained, no activation reset, completed check retained, pending check cancelled, hidden runtime update visible on first frame, enabled telemetry resumes without launching services PASS\n");
         }
@@ -164,6 +169,119 @@ internal static class LocalserverRenderingChecks
             viewModel.SelectedLine = originalSelection;
             SetField(viewModel, "_environmentCheckLine", originalEnvironmentLine);
             scroll.ChangeView(null, originalOffset, null, true);
+        }
+    }
+
+    private static async Task CheckInitialCatalogGate(LocalserverViewModel vm, string report)
+    {
+        bool enabled = vm.IsEnabled;
+        bool active = (bool)Field(vm, "_isPageActive");
+        var originalCatalog = Field(vm, "_loadedCatalog");
+        bool initialized = (bool)Field(vm, "_isInitialized");
+        Task originalRecovery = (Task)Field(vm, "_catalogRecoveryTask");
+        var heldRecovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int addGateNotifications = 0;
+        PropertyChangedEventHandler changed = (_, args) =>
+        {
+            if (args.PropertyName == nameof(LocalserverViewModel.CanAddLine)) addGateNotifications++;
+        };
+        vm.PropertyChanged += changed;
+        try
+        {
+            vm.SetPageActive(false);
+            SetField(vm, "_isEnabled", true); // In-memory gate only; never persist or start a service.
+            SetField(vm, "_loadedCatalog", null);
+            SetField(vm, "_isInitialized", false);
+            SetField(vm, "_catalogRecoveryTask", heldRecovery.Task);
+            var existingRows = vm.Lines.ToArray();
+            Require(!vm.CanAddLine && vm.CanReloadCatalog && vm.CanRefreshTelemetry,
+                "An unavailable initial catalog must block editing while leaving its Refresh recovery action available.");
+            vm.AddNewLine();
+            Require(vm.Lines.SequenceEqual(existingRows), "A direct Add call must not insert an unsaveable row before the catalog is ready.");
+
+            Task first = vm.RefreshAsync();
+            Task second = vm.RefreshAsync();
+            Require(!first.IsCompleted && !second.IsCompleted && ReferenceEquals(Field(vm, "_catalogRecoveryTask"), heldRecovery.Task),
+                "Repeated Refresh calls must share an in-flight initial recovery.");
+            heldRecovery.SetResult();
+            await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+            Require(!vm.CanAddLine, "An unsuccessful retry must leave editing disabled.");
+
+            // Retry the wrapper's already verified stopped catalog through the real
+            // initialization path. Existing data is read; no catalog is saved.
+            await vm.RefreshAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Require(Field(vm, "_loadedCatalog") != null && (bool)Field(vm, "_isInitialized") && vm.CanAddLine,
+                "The existing Refresh action must recover an unavailable catalog and reopen editing.");
+            Require(addGateNotifications > 0, "Successful initialization must notify the bound Add button.");
+            Require(!vm.HasActiveServices, "Catalog recovery must not launch a service.");
+
+            var readyCatalog = Field(vm, "_loadedCatalog");
+            var readyRows = vm.Lines.ToArray();
+            await vm.RefreshAsync();
+            Require(ReferenceEquals(Field(vm, "_loadedCatalog"), readyCatalog) && vm.Lines.SequenceEqual(readyRows),
+                "Refresh after successful load must retain the catalog and edited row identities.");
+            File.AppendAllText(report, "Localserver initial catalog gate: Add blocked before readiness, concurrent Refresh shares retry, failed retry remains editable-safe, successful retry notifies gate, loaded catalog is never reloaded by Refresh PASS\n");
+        }
+        finally
+        {
+            heldRecovery.TrySetResult();
+            vm.PropertyChanged -= changed;
+            SetField(vm, "_isEnabled", enabled);
+            if (Field(vm, "_loadedCatalog") == null)
+            {
+                SetField(vm, "_loadedCatalog", originalCatalog);
+                SetField(vm, "_isInitialized", initialized);
+            }
+
+            SetField(vm, "_catalogRecoveryTask", originalRecovery);
+            vm.SetPageActive(active);
+        }
+    }
+
+    private static async Task CheckBatchedLogReturn(LocalserverPage page, LineRowViewModel selected, string report)
+    {
+        var vm = page.ViewModel;
+        bool wasOpen = vm.IsLogPanelOpen;
+        bool wasFollowing = vm.IsLogFollowEnabled;
+        try
+        {
+            vm.SelectedLine = selected;
+            vm.IsLogFollowEnabled = false;
+            vm.IsLogPanelOpen = true;
+            vm.ClearLogs();
+            vm.SetPageActive(false);
+            for (int index = 0; index < 4000; index++)
+            {
+                selected.Runner.Log.Append(LocalServerHub.Core.Logging.LogStream.StdOut, "render-only-log-" + index);
+            }
+
+            int before = vm.LogLines.Count;
+            var refresh = typeof(LocalserverViewModel).GetMethod("RefreshLogPanel", BindingFlags.Instance | BindingFlags.NonPublic);
+            vm.SetPageActive(true);
+            refresh.Invoke(vm, null);
+            Require(vm.LogLines.Count == before, "Navigation must not synchronously replay the log tail.");
+            var interleaved = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            page.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => interleaved.TrySetResult(vm.LogLines.Count));
+            Require(await interleaved.Task.WaitAsync(TimeSpan.FromSeconds(5)) < 2000,
+                "Input-priority work must run before log catch-up completes.");
+            long latest = selected.Runner.Log.NextSequence - 1;
+            var watch = Stopwatch.StartNew();
+            while ((vm.LogLines.Count == 0 || vm.LogLines[^1].Sequence != latest) && watch.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                await Task.Delay(20);
+            }
+
+            Require(vm.LogLines.Count <= 2000 && vm.LogLines[^1].Sequence == latest,
+                "Batched replay did not reach the bounded latest tail.");
+            Require(vm.LogLines.Select(line => line.Sequence).Distinct().Count() == vm.LogLines.Count,
+                "Batched replay duplicated log lines.");
+            File.AppendAllText(report, "Localserver log catch-up yields to input, retains bounded tail and monotonically unique rows PASS\n");
+        }
+        finally
+        {
+            vm.ClearLogs();
+            vm.IsLogPanelOpen = wasOpen;
+            vm.IsLogFollowEnabled = wasFollowing;
         }
     }
 
@@ -215,7 +333,7 @@ internal static class LocalserverRenderingChecks
             await NextFrame(page);
             CheckRetainedRowsAndPalette();
 
-            Require(NavigationService.Navigate(typeof(DashboardPage)), "Could not leave Localserver for a theme change.");
+            Require(NavigationService.Navigate(typeof(GeneralPage)), "Could not leave Localserver for a theme change.");
             await WaitForLoaded((FrameworkElement)NavigationService.Frame.Content);
             await DrainLowPriority();
             rowNotifications = 0;
@@ -337,7 +455,7 @@ internal static class LocalserverRenderingChecks
             Require(collectionChanges == 0 && rowNotifications == 0,
                 "Unchanged enabled refresh or duplicate activation synchronously republished service rows.");
 
-            Require(NavigationService.Navigate(typeof(DashboardPage)), "Could not leave enabled Localserver.");
+            Require(NavigationService.Navigate(typeof(GeneralPage)), "Could not leave enabled Localserver.");
             await WaitForLoaded((FrameworkElement)NavigationService.Frame.Content);
             Require(!telemetryTimer.IsEnabled && ReferenceEquals(Field(viewModel, "_environmentCheckLine"), selected),
                 "Hidden enabled Localserver did not stop sampling or discarded its completed environment result.");

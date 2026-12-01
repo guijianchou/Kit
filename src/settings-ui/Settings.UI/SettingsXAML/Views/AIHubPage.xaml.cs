@@ -17,6 +17,7 @@ using Kit.Settings.UI.Library;
 using Kit.Settings.UI.Services;
 using Kit.Settings.UI.ViewModels;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
@@ -32,6 +33,9 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
     private bool _disposed;
     private bool _currentPage;
     private bool _updatingTabSelection;
+    private bool _jumpToReportPending;
+    private bool _taskPolicyEditorReady;
+    private bool _updatingTaskPolicyText;
     private ContentDialog _activeDialog;
 
     public AIHubPageViewModel ViewModel { get; }
@@ -47,19 +51,22 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
         ViewModel = new AIHubPageViewModel(
             generalSettingsRepository,
             moduleSettingsRepository,
-            ShellPage.SendDefaultIPCMessage);
+            ShellPage.SendDefaultIPCMessage,
+            presentationActive: false);
 
         ViewModel.RequestJumpToAiReport += OnRequestJumpToAiReport;
 
         DataContext = ViewModel;
         InitializeComponent();
-        InitializeFluentDetails();
         _visibleTab = Math.Clamp(ViewModel.ActiveTabIndex, 0, 2);
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        ViewModel.AiHub.PropertyChanged += OnTaskPolicyPreviewChanged;
         ViewModel.RequestOptimizationConfirmation += ConfirmOptimizationAsync;
         _settingsWindow = App.GetSettingsWindow();
         _settingsWindow.Closed += OnWindowClosed;
+        _settingsWindow.AppWindow.Changed += OnWindowChanged;
         Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
     }
 
     public Visibility TaskRunningVisibility(bool scanning, bool analyzing) => scanning || analyzing ? Visibility.Visible : Visibility.Collapsed;
@@ -96,13 +103,43 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        UpdatePresentationActivity();
         ViewModel.RefreshEnabledState();
         UpdateActiveTabContent();
         RestoreTabScroll();
     }
 
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        CancelTabRealization();
+        ViewModel.SetPresentationActive(false);
+    }
+
+    private void OnWindowChanged(AppWindow sender, AppWindowChangedEventArgs e) => UpdatePresentationActivity();
+
+    private void UpdatePresentationActivity()
+    {
+        bool visible = !_disposed && _currentPage && IsLoaded && _settingsWindow.AppWindow.IsVisible
+            && !(_settingsWindow.AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Minimized);
+        bool wasVisible = ViewModel.IsPresentationActive;
+        ViewModel.SetPresentationActive(visible);
+        if (!visible)
+        {
+            CancelTabRealization();
+        }
+        else if (!wasVisible)
+        {
+            UpdateActiveTabContent();
+        }
+    }
+
     private void OnViewModelPropertyChanged(object sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(AIHubPageViewModel.ShowAuditFindings) && !_disposed)
+        {
+            RealizeSelectedAuditView();
+        }
+
         if (e.PropertyName != nameof(AIHubPageViewModel.ActiveTabIndex) || _disposed)
         {
             return;
@@ -126,7 +163,12 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
         int selectedTab = AiHubSections.SelectedIndex;
         if (selectedTab is >= 0 and <= 2)
         {
+            bool changed = ViewModel.ActiveTabIndex != selectedTab;
             ViewModel.ActiveTabIndex = selectedTab;
+            if (changed)
+            {
+                return;
+            }
         }
 
         UpdateActiveTabContent();
@@ -135,12 +177,14 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
     private void UpdateActiveTabContent()
     {
         int activeTab = ViewModel.ActiveTabIndex;
+        if (activeTab != 0)
+        {
+            _jumpToReportPending = false;
+        }
         _updatingTabSelection = true;
         try
         {
             AiHubSections.SelectedIndex = activeTab;
-            AuditPanel.Visibility = activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-            OptimizationPanel.Visibility = activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
         }
         finally
         {
@@ -156,54 +200,96 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
                 ViewModel.AiHub.TaskPolicyIndex = 0;
             }
 
-            // Materialize the deferred editor before making it visible, using the
-            // same model choice that controls the selector and the other panels.
-            var panel = (FrameworkElement)FindName(nameof(TaskPolicyPanel));
-            panel.Visibility = Visibility.Visible;
             ViewModel.AiHub.EnsurePoliciesLoaded();
+            RefreshTaskPolicyPreview();
         }
-        else if (TaskPolicyPanel != null)
+
+        for (int index = 0; index < 3; index++)
         {
-            TaskPolicyPanel.Visibility = Visibility.Collapsed;
+            if (MaterializedTab(index) is { } panel)
+            {
+                panel.Visibility = activeTab == index ? Visibility.Visible : Visibility.Collapsed;
+            }
         }
+
+        QueueTabRealization(activeTab);
     }
 
     private void OnTaskPolicyContentLoaded(object sender, RoutedEventArgs e)
     {
-        // Deferred x:Bind assigns its cached Text during Connect, before the XAML
-        // AcceptsReturn value is applied. Reapply the current draft after the editor
-        // is initialized so a policy loaded before the first visit keeps every line.
-        // PolicyDraft treats the TextBox's normalized line endings as the same content.
-        if (sender is TextBox editor)
+        // Deferred x:Bind connects before all multiline TextBox properties have
+        // been applied. Publish only after initialization, without letting control
+        // normalization write back into the authoritative saved policy or draft.
+        _taskPolicyEditorReady = true;
+        RefreshTaskPolicyEditor();
+    }
+
+    private void OnTaskPolicyContentUnloaded(object sender, RoutedEventArgs e) => _taskPolicyEditorReady = false;
+
+    private void OnTaskPolicyTextChanging(TextBox sender, TextBoxTextChangingEventArgs args)
+    {
+        if (!_disposed && _taskPolicyEditorReady && !_updatingTaskPolicyText)
         {
-            editor.Text = ViewModel.AiHub.CurrentPolicyContent;
+            ViewModel.AiHub.CurrentPolicyContent = sender.Text;
         }
     }
 
+    private void RefreshTaskPolicyEditor()
+    {
+        if (_disposed || !_taskPolicyEditorReady || AiTaskPolicyContentBox == null)
+        {
+            return;
+        }
+
+        string content = ViewModel.AiHub.CurrentPolicyContent;
+        string displayed = AiTaskPolicyContentBox.Text;
+        if (string.Equals(displayed, content, StringComparison.Ordinal)
+            || string.Equals(NormalizePolicyNewlines(displayed), NormalizePolicyNewlines(content), StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _updatingTaskPolicyText = true;
+        try
+        {
+            AiTaskPolicyContentBox.Text = content;
+        }
+        finally
+        {
+            _updatingTaskPolicyText = false;
+        }
+    }
+
+    private static string NormalizePolicyNewlines(string content) => content.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+
     private void RestoreTabScroll()
     {
-        int version = ++_scrollRestoreVersion;
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        _scrollRestoreVersion++;
+        _scrollRestoreFrameVersion = _scrollRestoreVersion;
+        if (_scrollRestorePending || MaterializedTab(_visibleTab) == null)
         {
-            if (_disposed || !IsLoaded || version != _scrollRestoreVersion)
-            {
-                return;
-            }
+            return;
+        }
 
-            AiHubContentScroll.UpdateLayout();
-            AiHubContentScroll.ChangeView(null, _tabOffsets[_visibleTab], null, disableAnimation: true);
-        });
+        // Let the normal layout pass size the newly visible retained panel before
+        // restoring its offset. Forcing layout here blocks the selection callback.
+        _scrollRestorePending = true;
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnScrollRestoreFrame;
     }
 
     protected override void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
         _currentPage = true;
+        UpdatePresentationActivity();
     }
 
     protected override void OnNavigatedFrom(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         _currentPage = false;
+        _jumpToReportPending = false;
+        CancelTabRealization();
+        ViewModel.SetPresentationActive(false);
         _tabOffsets[_visibleTab] = AiHubContentScroll.VerticalOffset;
         _activeDialog?.Hide();
         CloseFluentDetails(restoreFocus: false);
@@ -219,10 +305,15 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
 
         _disposed = true;
         _currentPage = false;
+        CancelTabRealization();
         _activeDialog?.Hide();
         DisposeFluentDetails();
         _settingsWindow.Closed -= OnWindowClosed;
+        _settingsWindow.AppWindow.Changed -= OnWindowChanged;
+        Loaded -= OnLoaded;
+        Unloaded -= OnUnloaded;
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        ViewModel.AiHub.PropertyChanged -= OnTaskPolicyPreviewChanged;
         ViewModel.RequestJumpToAiReport -= OnRequestJumpToAiReport;
         ViewModel.RequestOptimizationConfirmation -= ConfirmOptimizationAsync;
         ViewModel.Dispose();
@@ -346,14 +437,40 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
 
     private void OnTaskPolicyEditorModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (AiTaskPolicyContentBox == null || AiTaskPolicyPreviewHost == null || sender is not CommunityToolkit.WinUI.Controls.Segmented segmented)
+        if (AiTaskPolicyContentBox == null || sender is not CommunityToolkit.WinUI.Controls.Segmented segmented)
         {
             return;
         }
 
         bool isPreview = segmented.SelectedIndex == 1;
         AiTaskPolicyContentBox.Visibility = isPreview ? Visibility.Collapsed : Visibility.Visible;
-        AiTaskPolicyPreviewHost.Visibility = isPreview ? Visibility.Visible : Visibility.Collapsed;
+        if (isPreview)
+        {
+            ((FrameworkElement)FindName(nameof(AiTaskPolicyPreviewHost))).Visibility = Visibility.Visible;
+            AiTaskPolicyPreview.Text = ViewModel.AiHub.CurrentPolicyContent;
+        }
+        else if (AiTaskPolicyPreviewHost != null)
+        {
+            AiTaskPolicyPreviewHost.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnTaskPolicyPreviewChanged(object sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(AiHubViewModel.CurrentPolicyContent))
+        {
+            RefreshTaskPolicyEditor();
+            RefreshTaskPolicyPreview();
+        }
+    }
+
+    private void RefreshTaskPolicyPreview()
+    {
+        if (!_disposed && _currentPage && IsLoaded && ViewModel.ActiveTabIndex == 2
+            && AiTaskPolicyPreviewHost?.Visibility == Visibility.Visible)
+        {
+            AiTaskPolicyPreview.Text = ViewModel.AiHub.CurrentPolicyContent;
+        }
     }
 
     /// <summary>
@@ -378,11 +495,30 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
 
     private void JumpToAiReport()
     {
+        _jumpToReportPending = true;
         if (ViewModel.ActiveTabIndex != 0)
         {
             ViewModel.ActiveTabIndex = 0;
         }
 
+        if (AuditPanel == null)
+        {
+            QueueTabRealization(0);
+            return;
+        }
+
+        CompletePendingReportJump();
+    }
+
+    private void CompletePendingReportJump()
+    {
+        if (!_jumpToReportPending || _disposed || !_currentPage || !IsLoaded || ViewModel.ActiveTabIndex != 0 || AuditPanel == null)
+        {
+            return;
+        }
+
+        _jumpToReportPending = false;
+        _scrollRestoreVersion++;
         AuditReportExpander.IsExpanded = true;
         AiHubContentScroll.UpdateLayout();
         AuditAiReport?.StartBringIntoView(new BringIntoViewOptions

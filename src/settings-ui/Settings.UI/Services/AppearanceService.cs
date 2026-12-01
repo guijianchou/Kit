@@ -16,6 +16,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 
 namespace Kit.Settings.UI.Services;
 
@@ -27,12 +28,14 @@ public static class AppearanceService
     private static readonly TimeSpan LayoutDiscoveryInterval = TimeSpan.FromMilliseconds(120);
     private static readonly List<WeakReference<FrameworkElement>> Roots = new();
     private static readonly ConditionalWeakTable<DependencyObject, ElementVersion> Elements = new();
+    private static readonly List<StructureEntry> Structures = new();
     private static MainWindow window;
     private static DispatcherQueue dispatcher;
     private static bool pendingTypography;
     private static string pendingLanguage;
     private static bool applying;
     private static DiscoveryScan discoveryScan;
+    private static StructureScan structureScan;
     private static DispatcherQueueTimer layoutDiscoveryTimer;
     private static bool scanFollowupRequested;
     private static long discoveryGeneration;
@@ -85,6 +88,8 @@ public static class AppearanceService
         window = null;
         dispatcher = null;
         Roots.Clear();
+        Structures.Clear();
+        Elements.Clear();
     }
 
     public static void RegisterRoot(FrameworkElement root)
@@ -96,7 +101,7 @@ public static class AppearanceService
 
         Roots.Add(new WeakReference<FrameworkElement>(root));
         root.Loaded += OnRootLoaded;
-        QueueScan();
+        QueueSubtree(root);
     }
 
     public static void RequestApply()
@@ -247,7 +252,7 @@ public static class AppearanceService
             if (scanFollowupRequested)
             {
                 scanFollowupRequested = false;
-                QueueScan();
+                ScheduleLayoutDiscovery();
             }
         }
     }
@@ -279,7 +284,16 @@ public static class AppearanceService
         }
     }
 
-    private static void OnRootLoaded(object sender, RoutedEventArgs args) => QueueScan();
+    private static void OnRootLoaded(object sender, RoutedEventArgs args)
+    {
+        var root = (FrameworkElement)sender;
+        if (!Elements.TryGetValue(root, out var version) || !version.Discovered)
+        {
+            QueueSubtree(root);
+        }
+
+        ScheduleLayoutDiscovery();
+    }
 
     private static void OnLayoutUpdated(object sender, object args) => ScheduleLayoutDiscovery();
 
@@ -307,7 +321,174 @@ public static class AppearanceService
         }
     }
 
-    private static void OnLayoutDiscoveryTick(DispatcherQueueTimer sender, object args) => QueueScan();
+    private static void OnLayoutDiscoveryTick(DispatcherQueueTimer sender, object args)
+    {
+        if (applying || discoveryScan != null || structureScan != null)
+        {
+            scanFollowupRequested = true;
+            return;
+        }
+
+        QueuePopupDiscovery();
+        structureScan = new StructureScan(discoveryGeneration, Structures.Count);
+        QueueStructureBatch(structureScan);
+    }
+
+    private static void QueuePopupDiscovery()
+    {
+        if (window?.Content is FrameworkElement { XamlRoot: { } xamlRoot })
+        {
+            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot))
+            {
+                if (popup.Child is { } child
+                    && (!Elements.TryGetValue(child, out var version) || !version.Discovered || version.Value != CurrentVersion))
+                {
+                    QueueSubtree(child);
+                }
+            }
+        }
+    }
+
+    private static void QueueSubtree(DependencyObject root)
+    {
+        if (dispatcher == null)
+        {
+            return;
+        }
+
+        if (applying)
+        {
+            scanFollowupRequested = true;
+            return;
+        }
+
+        if (discoveryScan == null)
+        {
+            discoveryScan = new DiscoveryScan(discoveryGeneration) { Started = true };
+            discoveryScan.Pending.Enqueue(root);
+            QueueDiscoveryBatch(discoveryScan);
+        }
+        else
+        {
+            // A native template may have been seen before its first Loaded. That
+            // event must be allowed to revisit just this subtree in the same scan.
+            discoveryScan.Visited.Remove(root);
+            discoveryScan.Pending.Enqueue(root);
+        }
+    }
+
+    private static void QueueStructureBatch(StructureScan scan)
+    {
+        if (dispatcher != null && ReferenceEquals(structureScan, scan)
+            && scan.Generation == discoveryGeneration
+            && !dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => CheckStructureBatch(scan)))
+        {
+            structureScan = null;
+        }
+    }
+
+    private static void CheckStructureBatch(StructureScan scan)
+    {
+        if (dispatcher == null || applying || scan.Generation != discoveryGeneration || !ReferenceEquals(structureScan, scan))
+        {
+            return;
+        }
+
+        if (discoveryScan != null)
+        {
+            // Discovery can update the retained edges of this same container.
+            // Resume its identity check only after the subtree snapshot is ready.
+            scan.ChildIndex = 0;
+            QueueStructureBatch(scan);
+            return;
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        int work = 0;
+        try
+        {
+            // WinUI has no general visual-children-changed event (Panel.Children
+            // is not observable). Check retained container edges, not every text,
+            // icon and appearance property. Compare identity as well as count so
+            // same-sized template replacements and recycled items are discovered.
+            while (scan.Index < scan.Count && work < DiscoveryBatchWorkLimit && stopwatch.Elapsed < DiscoveryBatchBudget)
+            {
+                var entry = Structures[scan.Index];
+                if (!entry.Target.TryGetTarget(out var parent))
+                {
+                    Structures.RemoveAt(scan.Index);
+                    scan.Count--;
+                    scan.ChildIndex = 0;
+                    work++;
+                    continue;
+                }
+
+                if (parent is FrameworkElement { IsLoaded: false })
+                {
+                    scan.Index++;
+                    scan.ChildIndex = 0;
+                    work++;
+                    continue;
+                }
+
+                int count = VisualTreeHelper.GetChildrenCount(parent);
+                if (scan.ChildIndex >= count)
+                {
+                    if (entry.Children.Count > count)
+                    {
+                        entry.Children.RemoveRange(count, entry.Children.Count - count);
+                    }
+
+                    scan.Index++;
+                    scan.ChildIndex = 0;
+                    work++;
+                    continue;
+                }
+
+                int index = scan.ChildIndex++;
+                var child = VisualTreeHelper.GetChild(parent, index);
+                bool known = index < entry.Children.Count
+                    && entry.Children[index].TryGetTarget(out var previous) && ReferenceEquals(previous, child);
+                if (!known)
+                {
+                    var reference = new WeakReference<DependencyObject>(child);
+                    if (index < entry.Children.Count)
+                    {
+                        entry.Children[index] = reference;
+                    }
+                    else
+                    {
+                        entry.Children.Add(reference);
+                    }
+
+                    if (!Elements.TryGetValue(child, out var version) || !version.Discovered || version.Value != CurrentVersion)
+                    {
+                        QueueSubtree(child);
+                    }
+                }
+
+                work++;
+            }
+
+            if (scan.Index < scan.Count)
+            {
+                QueueStructureBatch(scan);
+                return;
+            }
+
+            structureScan = null;
+            if (scanFollowupRequested && discoveryScan == null)
+            {
+                scanFollowupRequested = false;
+                ScheduleLayoutDiscovery();
+            }
+        }
+        catch (Exception ex)
+        {
+            structureScan = null;
+            Logger.LogError("Could not inspect changed interface structure.", ex);
+        }
+    }
 
     private static void QueueScan()
     {
@@ -341,6 +522,7 @@ public static class AppearanceService
         layoutDiscoveryTimer?.Stop();
         discoveryGeneration++;
         discoveryScan = null;
+        structureScan = null;
         scanFollowupRequested = false;
     }
 
@@ -376,8 +558,8 @@ public static class AppearanceService
             {
                 if (scan.Parent != null)
                 {
-                    // A template can change between batches. Re-read the child count;
-                    // LayoutUpdated also requests a fresh pass for insertions behind us.
+                    // A template can change between batches. Structural checks catch
+                    // insertions behind this cursor without rescanning all roots.
                     if (scan.Parent is FrameworkElement { IsLoaded: false }
                         || scan.ChildIndex >= VisualTreeHelper.GetChildrenCount(scan.Parent))
                     {
@@ -385,7 +567,13 @@ public static class AppearanceService
                         continue;
                     }
 
-                    scan.Pending.Enqueue(VisualTreeHelper.GetChild(scan.Parent, scan.ChildIndex++));
+                    var child = VisualTreeHelper.GetChild(scan.Parent, scan.ChildIndex++);
+                    scan.Pending.Enqueue(child);
+                    if (scan.Structure != null)
+                    {
+                        scan.Structure.Children.Add(new WeakReference<DependencyObject>(child));
+                    }
+
                     work++;
                     continue;
                 }
@@ -417,8 +605,12 @@ public static class AppearanceService
                 }
 
                 ApplyElement(element);
+                var elementVersion = Elements.GetValue(element, _ => new ElementVersion());
+                elementVersion.Discovered = true;
                 scan.Parent = element;
                 scan.ChildIndex = 0;
+                scan.Structure = TrackStructure(element, elementVersion);
+                scan.Structure?.Children.Clear();
             }
 
             QueueDiscoveryBatch(scan);
@@ -450,7 +642,7 @@ public static class AppearanceService
             ApplyElement(element);
         }
 
-        QueueScan();
+        QueueSubtree(element);
     }
 
     private static void FinishDiscoveryScan(DiscoveryScan scan)
@@ -473,6 +665,17 @@ public static class AppearanceService
         foreach (var element in GetElements(includeCached))
         {
             ApplyElement(element);
+            var version = Elements.GetValue(element, _ => new ElementVersion());
+            version.Discovered = element is not FrameworkElement { IsLoaded: false };
+            var structure = TrackStructure(element, version);
+            if (structure != null)
+            {
+                structure.Children.Clear();
+                for (int index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+                {
+                    structure.Children.Add(new WeakReference<DependencyObject>(VisualTreeHelper.GetChild(element, index)));
+                }
+            }
         }
     }
 
@@ -494,10 +697,41 @@ public static class AppearanceService
 
         if (element is ComboBox combo && version.Value < 0)
         {
-            combo.DropDownOpened += (_, _) => QueueScan();
+            combo.DropDownOpened += (_, _) => ScheduleLayoutDiscovery();
+
+            // The collapsed presenter can be created while SelectedItem is null.
+            // Recheck this small control on selection changes, without making all
+            // unchanged ContentPresenters part of every layout discovery pass.
+            combo.SelectionChanged += OnComboBoxSelectionChanged;
         }
 
         version.Value = CurrentVersion;
+    }
+
+    private static void OnComboBoxSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (sender is ComboBox { IsLoaded: true } combo)
+        {
+            QueueSubtree(combo);
+        }
+    }
+
+    private static StructureEntry TrackStructure(DependencyObject element, ElementVersion version)
+    {
+        // These native leaf visuals cannot acquire visual child controls.
+        // Keep all containers, including empty ones, to detect deferred content.
+        if (element is TextBlock or Image or Shape)
+        {
+            return null;
+        }
+
+        if (version.Structure == null)
+        {
+            version.Structure = new StructureEntry(element);
+            Structures.Add(version.Structure);
+        }
+
+        return version.Structure;
     }
 
     private static void RefreshComboBoxSelection(DependencyObject element)
@@ -605,6 +839,26 @@ public static class AppearanceService
         public DependencyObject Parent { get; set; }
 
         public int ChildIndex { get; set; }
+
+        public StructureEntry Structure { get; set; }
+    }
+
+    private sealed class StructureEntry(DependencyObject target)
+    {
+        public WeakReference<DependencyObject> Target { get; } = new(target);
+
+        public List<WeakReference<DependencyObject>> Children { get; } = new();
+    }
+
+    private sealed class StructureScan(long generation, int count)
+    {
+        public long Generation { get; } = generation;
+
+        public int Count { get; set; } = count;
+
+        public int Index { get; set; }
+
+        public int ChildIndex { get; set; }
     }
 
     private sealed class ElementVersion
@@ -612,5 +866,9 @@ public static class AppearanceService
         public long Value { get; set; } = -1;
 
         public bool WaitingForLoaded { get; set; }
+
+        public bool Discovered { get; set; }
+
+        public StructureEntry Structure { get; set; }
     }
 }

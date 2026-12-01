@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Typography', 'Plugins', 'AiUsage')]
+    [ValidateSet('Typography', 'Plugins', 'AiUsage', 'UiLifecycle')]
     [string]$Suite = 'Typography',
     [ValidateSet('AIHub', 'Awake', 'LightSwitch', 'Localserver', 'NetMap', 'UDPtest', 'Winget')]
     [string[]]$PluginFilter = @(),
@@ -26,7 +26,7 @@ $RuntimeRoot = [IO.Path]::GetFullPath($RuntimeRoot)
 $runName = '{0}-{1}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'), [guid]::NewGuid().ToString('N')
 $familyName = if ($FontFamily -eq 'system') { 'system' } else { 'noto-sans-sc' }
 $languageName = if ([string]::IsNullOrEmpty($Language)) { 'system-default' } else { $Language }
-$reportCategory = if ($Suite -eq 'Plugins') { 'Plugins' } elseif ($Suite -eq 'AiUsage') { 'AiUsage' } else { 'Typography' }
+$reportCategory = $Suite
 $reportRoot = Join-Path $repoRoot "TestResults\$reportCategory\$Configuration\$languageName\$familyName-$FontSize\$runName"
 Write-Host "Typography smoke report: $reportRoot"
 $testName = 'TypographySmoke'
@@ -161,6 +161,9 @@ try {
     $compilerArgs.Add('/out:"' + (Join-Path $RuntimeRoot "$testName.dll") + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'TypographySmoke.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'PluginsSmoke.cs') + '"')
+    $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'LocalserverRenderingChecks.cs') + '"')
+    $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'UDPtestRenderingChecks.cs') + '"')
+    $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'UiLifecycleRegressionChecks.cs') + '"')
     foreach ($file in Get-ChildItem -LiteralPath $RuntimeRoot -Filter '*.dll' -File) {
         # Quick Access links the same typography helper into its own executable.
         # This harness targets Settings and must resolve that type from Settings.
@@ -217,6 +220,15 @@ try {
     $stateBefore = if ($null -ne $backups[$statePath]) { [Convert]::ToBase64String($backups[$statePath]) } else { $null }
     if ($stateAfter -ne $stateBefore) { throw 'The typography smoke changed Winget service state.' }
     if ($Suite -eq 'Plugins') {
+        if (-not $BrushOnly) {
+            $harnessText = [IO.File]::ReadAllText($harnessLog)
+            foreach ($module in @('Localserver', 'UDPtest')) {
+                if (($PluginFilter.Count -eq 0 -or $PluginFilter -contains $module) -and
+                    -not $harnessText.Contains("Plugin stability checks PASS: $module", [StringComparison]::Ordinal)) {
+                    throw "$module stability checks were selected but did not finish."
+                }
+            }
+        }
         if ([IO.File]::ReadAllText($targetsPath) -ne '{}') { throw 'UDPtest layout fixture unexpectedly saved target edits.' }
         foreach ($path in $catalogFixtures) {
             if ([IO.File]::ReadAllText($path) -ne '{"version":2,"services":[]}') { throw "Localserver fixture unexpectedly persisted: $path" }

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "quick_access_host.h"
+#include "settings_open_request.h"
 
 #include <mutex>
 #include <string>
@@ -39,6 +40,11 @@ namespace
                 {
                     receive_json_send_to_main_thread(message);
                 }
+            }
+            else if (json::has(request, L"open_settings", json::JsonValueType::Object)
+                     && settings_open_request::valid(request.GetNamedObject(L"open_settings")))
+            {
+                receive_json_send_to_main_thread(message);
             }
         }
         catch (...) { Logger::warn(L"Rejected malformed Quick Access request."); }
@@ -347,6 +353,17 @@ namespace
 
 namespace QuickAccessHost
 {
+    void acknowledge_settings_open(const std::wstring& id)
+    {
+        // Called on Runner's UI thread, never from the pipe callback. Do not wait
+        // for a lifecycle operation that can itself be draining IPC callbacks.
+        std::unique_lock lock(quick_access_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || !quick_access_ipc) return;
+        json::JsonObject acknowledgement;
+        acknowledgement.SetNamedValue(L"open_settings_ack", json::value(id));
+        quick_access_ipc->send(std::wstring{ acknowledgement.Stringify() });
+    }
+
     bool is_running()
     {
         // State queries must not inherit the child shutdown grace period.

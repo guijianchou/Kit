@@ -335,10 +335,16 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
 
     public string StatusText => !IsEnabled ? L("Disabled") :
         !connected ? L(string.IsNullOrWhiteSpace(connectionError) ? "Connecting" : "Unavailable") :
+        IsAwaitingDetection ? L("Phase_Detecting") :
         status.Availability is not { IsAvailable: true } ? L("Unavailable") :
         IsBusy ? L("Working") : L("Ready");
 
-    public string VersionText => status.Availability?.Version is { Length: > 0 } version ? "WinGet " + version : L("VersionUnknown");
+    private bool IsAwaitingDetection => status.Availability is null &&
+        (status.LastResult is null || (status.IsBusy && status.OperationKind is "detect" or "check"));
+
+    public string VersionText => status.Availability?.Version is { Length: > 0 } version ? "WinGet " + version :
+        IsAwaitingDetection ? L("DetectionPending") :
+        status.Availability is { IsAvailable: true } ? L("VersionUnknown") : L("Unavailable");
 
     public string UpdateCountText => string.Format(CultureInfo.CurrentCulture, L("UpdateCount"), Packages.Count);
 
@@ -731,7 +737,16 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
             if (!disposed)
             {
                 NotifyState();
-                EnsureInstalledLoaded();
+                if (IsCurrentPoll())
+                {
+                    EnsureInstalledLoaded();
+                }
+                else if (IsEnabled && pageLifetime != null && !ReferenceEquals(pageLifetime, lifetime))
+                {
+                    // A fast return can happen before the cancelled poll unwinds.
+                    // Its polling guard must not consume the new page's first read.
+                    _ = PollAsync();
+                }
             }
         }
     }

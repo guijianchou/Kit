@@ -110,6 +110,17 @@ public sealed class LogRingBuffer
         }
     }
 
+    /// <summary>Only the newest retained lines needed by a bounded UI scrollback.</summary>
+    public IReadOnlyList<LogLine> SnapshotTail(long afterSequence, int maximumCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumCount);
+        lock (_gate)
+        {
+            long firstSequence = Math.Max(afterSequence + 1, _nextSequence - maximumCount);
+            return [.. _lines.Where(line => line.Sequence >= firstSequence)];
+        }
+    }
+
     public void Clear()
     {
         lock (_gate)

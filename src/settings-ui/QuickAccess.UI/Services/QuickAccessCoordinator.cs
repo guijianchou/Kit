@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Common.UI;
 using ManagedCommon;
@@ -20,6 +21,7 @@ internal sealed class QuickAccessCoordinator : IQuickAccessCoordinator, IDisposa
     private readonly SettingsUtils _settingsUtils = SettingsUtils.Default;
     private readonly object _generalSettingsLock = new();
     private readonly object _ipcLock = new();
+    private readonly SettingsOpenRequestBroker _settingsRequests;
     private TwoWayPipeMessageIPCManaged? _ipcManager;
     private bool _ipcUnavailableLogged;
 
@@ -27,6 +29,10 @@ internal sealed class QuickAccessCoordinator : IQuickAccessCoordinator, IDisposa
     {
         _window = window;
         _launchContext = launchContext;
+        _settingsRequests = new SettingsOpenRequestBroker(
+            payload => TrySendIpcMessage(payload, "open settings"),
+            page => SettingsDeepLink.OpenSettings(Enum.Parse<SettingsDeepLink.SettingsWindow>(page)),
+            TimeSpan.FromMilliseconds(1500));
         InitializeIpc();
     }
 
@@ -37,8 +43,7 @@ internal sealed class QuickAccessCoordinator : IQuickAccessCoordinator, IDisposa
 
     public void OpenSettings()
     {
-        SettingsDeepLink.OpenSettings(SettingsDeepLink.SettingsWindow.Dashboard);
-        _window.RequestHide();
+        OpenSettingsPage(SettingsDeepLink.SettingsWindow.Dashboard);
     }
 
     public void OpenModuleSettings(ModuleType moduleType)
@@ -55,14 +60,25 @@ internal sealed class QuickAccessCoordinator : IQuickAccessCoordinator, IDisposa
             _ => SettingsDeepLink.SettingsWindow.Dashboard,
         };
 
-        SettingsDeepLink.OpenSettings(settingsWindow);
-        _window.RequestHide();
+        OpenSettingsPage(settingsWindow);
     }
 
     public void OpenGeneralSettingsForUpdates()
     {
-        SettingsDeepLink.OpenSettings(SettingsDeepLink.SettingsWindow.Overview);
+        OpenSettingsPage(SettingsDeepLink.SettingsWindow.Overview);
+    }
+
+    private async void OpenSettingsPage(SettingsDeepLink.SettingsWindow page)
+    {
         _window.RequestHide();
+        try
+        {
+            await _settingsRequests.OpenAsync(page.ToString());
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("Quick Access settings activation failed.", ex);
+        }
     }
 
     public Task<bool> ShowDocumentationAsync()
@@ -81,6 +97,7 @@ internal sealed class QuickAccessCoordinator : IQuickAccessCoordinator, IDisposa
 
     public void Dispose()
     {
+        _settingsRequests.Dispose();
         DisposeIpc();
     }
 
@@ -107,7 +124,25 @@ internal sealed class QuickAccessCoordinator : IQuickAccessCoordinator, IDisposa
 
     private void OnIpcMessageReceived(string message)
     {
-        Logger.LogDebug("QuickAccessCoordinator received an IPC payload.");
+        if (message.Length > 1024)
+        {
+            return;
+        }
+
+        try
+        {
+            using var response = JsonDocument.Parse(message);
+            if (response.RootElement.ValueKind == JsonValueKind.Object
+                && response.RootElement.TryGetProperty("open_settings_ack", out var id)
+                && id.ValueKind == JsonValueKind.String)
+            {
+                _settingsRequests.Acknowledge(id.GetString() ?? string.Empty);
+            }
+        }
+        catch (JsonException)
+        {
+            Logger.LogWarning("Quick Access ignored a malformed Runner response.");
+        }
     }
 
     public void SendSortOrderUpdate(GeneralSettings generalSettings)

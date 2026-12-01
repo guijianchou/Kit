@@ -110,6 +110,7 @@ internal static class NetMapPageSmoke
             Require(GetButtonText(updateAsn) == (chinese ? "下载 / 更新 ASN 库" : "Download / update ASN"), "ASN download action follows Kit language.");
             Require(page.FindName("UpdateMapButton") == null, "Map remains embedded without a download action.");
             var world = (Microsoft.UI.Xaml.Shapes.Path)page.FindName("WorldOutline");
+            for (int attempt = 0; attempt < 200 && world.Data is not PathGeometry; attempt++) await Task.Delay(25);
             Require(world.Data is PathGeometry geometry && geometry.Figures.Count > 170, "Offline map loads while module is disabled.");
         }
         Require(!vm.IsEnabled && !vm.IsDetectionOn, "New module and detection default off.");
@@ -150,7 +151,8 @@ internal static class NetMapPageSmoke
         }
         window.AppWindow.Hide();
         await Task.Delay(250);
-        Require(!vm.IsDetectionOn, "Hiding stops detection.");
+        Require(vm.IsDetectionOn && !minimizedToken.IsCancellationRequested && ReferenceEquals(minimizedSession, session.Completion),
+            "Hiding pauses presentation and preserves the running detection session.");
         window.AppWindow.Show();
         await Task.Delay(200);
 
@@ -201,13 +203,13 @@ internal static class NetMapPageSmoke
                 repository.NotifySettingsChanged();
             }
             await Task.Delay(250);
-            Require(!vm.IsDetectionOn, "Cached page still stops detection on " + action + ".");
-            await completion.WaitAsync(TimeSpan.FromSeconds(2));
+            Require(vm.IsDetectionOn == (action == "hide"), "Cached page preserves hidden work and stops disabled work: " + action + ".");
+            if (action == "disable") await completion.WaitAsync(TimeSpan.FromSeconds(2));
             if (action == "hide") window.AppWindow.Show();
             else vm.IsEnabled = true;
             NavigationService.Navigate(typeof(NetMapPage));
             for (int attempt = 0; attempt < 40 && !(bool)typeof(NetMapViewModel).GetField("pageActive", PrivateInstance).GetValue(vm); attempt++) await Task.Delay(50);
-            Require(!vm.IsDetectionOn, "Returning does not restart an explicitly stopped session: " + action);
+            Require(vm.IsDetectionOn == (action == "hide"), "Returning preserves the existing running or stopped state: " + action);
             vm.IsDetectionOn = true;
         }
         vm.IsDetectionOn = false;
@@ -235,12 +237,16 @@ internal static class NetMapPageSmoke
             NavigationService.Navigate(typeof(AwakePage));
             for (int attempt = 0; attempt < 40 && page.IsLoaded; attempt++) await Task.Delay(50);
             Require(!page.IsLoaded && vm.IsDetectionOn, "Close check starts with detection running on a cached page.");
-            // The harness has no pending settings writes or other background work to keep alive.
+            // Exercise the ordinary tray close first, then the Runner shutdown path.
             typeof(MainWindow).GetProperty("FlushPendingSettingsAsync", PrivateInstance).SetValue(window, null);
             typeof(MainWindow).GetProperty("KeepAliveForBackgroundWork", PrivateInstance).SetValue(window, null);
+            typeof(MainWindow).GetProperty("RetainForTray", PrivateInstance).SetValue(window, true);
             window.Close();
+            Require(session.Current.Running && !(bool)typeof(NetMapViewModel).GetField("disposed", PrivateInstance).GetValue(vm),
+                "Closing Settings to the tray preserves the user's running NetMap session.");
+            typeof(MainWindow).GetMethod("CloseForShutdown", PrivateInstance).Invoke(window, null);
             Require(!session.Current.Running && (bool)typeof(NetMapViewModel).GetField("disposed", PrivateInstance).GetValue(vm) &&
-                !(bool)typeof(NetMapPage).GetField("windowSubscribed", PrivateInstance).GetValue(page), "Closing from another page stops and disposes NetMap and removes window subscriptions.");
+                !(bool)typeof(NetMapPage).GetField("windowSubscribed", PrivateInstance).GetValue(page), "Runner shutdown from another page stops and disposes NetMap and removes window subscriptions.");
             return;
         }
 
@@ -265,6 +271,7 @@ internal static class NetMapPageSmoke
         ((FrameworkElement)window.Content).RequestedTheme = ElementTheme.Light;
         await Task.Delay(250);
         await VerifyAiResultLifecycle(page, session, fixture);
+        await VerifySnapshotCoalescing(page, session, fixture);
         Require(vm.Direct.Ip == "192.0.2.16" && vm.Proxy.Ip == "198.51.100.27", "Synthetic dual-egress results remain visible.");
         Require(vm.Direct.Asn.Contains("AS64496") && vm.Proxy.Asn.Contains("AS64497"), "Local and online ASN results are displayed.");
         Require(vm.Direct.Location.StartsWith(chinese ? "中国大陆" : "Mainland China") && vm.Proxy.Location.StartsWith(chinese ? "日本" : "Japan"), "Country names follow Kit language independently of Windows language.");
@@ -426,6 +433,85 @@ internal static class NetMapPageSmoke
         Require(File.Exists(Path.Combine(AppContext.BaseDirectory, "Assets", "Settings", "Icons", "NetMap.png")), "NetMap navigation icon is deployed.");
         Require(File.Exists(Path.Combine(AppContext.BaseDirectory, "Assets", "Settings", "NetMapLogo.png")), "NetMap colored logo is deployed.");
         vm.Dispose();
+    }
+
+    private static async Task VerifySnapshotCoalescing(NetMapPage page, NetMapSession session, NetMapSnapshot fixture)
+    {
+        var vm = page.ViewModel;
+        var current = typeof(NetMapSession).GetField("current", PrivateInstance);
+        var receive = typeof(NetMapViewModel).GetMethod("OnSnapshot", PrivateInstance);
+        var queued = typeof(NetMapViewModel).GetField("snapshotPublicationQueued", PrivateInstance);
+        var analyzer = typeof(NetMapViewModel).GetField("analyzeRoute", PrivateInstance);
+        var originalAnalyzer = analyzer.GetValue(vm);
+        int renders = 0;
+        void Rendered() => renders++;
+        void Publish(NetMapSnapshot value)
+        {
+            current.SetValue(session, value);
+            receive.Invoke(vm, new object[] { value });
+        }
+
+        await Task.Delay(50);
+        vm.MapChanged += Rendered;
+        try
+        {
+            vm.SetPageActive(false);
+            var rows = vm.Hops.ToArray();
+            var last = rows.Select(row => row.Last).ToArray();
+            var latest = fixture;
+            for (int i = 0; i < 100; i++)
+            {
+                latest = fixture with { Hops = fixture.Hops.Select(hop => hop with { LastMs = i + 1000 }).ToArray() };
+                Publish(latest);
+            }
+
+            await Task.Delay(100);
+            Require(ReferenceEquals(vm.Snapshot, latest) && renders == 0 && (int)queued.GetValue(vm) == 0,
+                "Hidden snapshot bursts retain the latest result without queuing presentation work.");
+            Require(vm.Hops.SequenceEqual(rows) && vm.Hops.Select(row => row.Last).SequenceEqual(last),
+                "Hidden updates keep displayed hop rows untouched.");
+            vm.SetPageActive(true);
+            for (int attempt = 0; attempt < 80 && renders == 0; attempt++) await Task.Delay(25);
+            Require(renders == 1 && vm.Hops[0].Last == latest.Hops[0].LastMs.Value.ToString("F1", System.Globalization.CultureInfo.CurrentCulture),
+                "Reactivation applies only the latest hidden result once.");
+
+            renders = 0;
+            for (int i = 0; i < 100; i++)
+            {
+                latest = fixture with { Hops = fixture.Hops.Select(hop => hop with { LastMs = i + 2000 }).ToArray() };
+                Publish(latest);
+            }
+
+            Require((int)queued.GetValue(vm) == 1 && renders == 0, "A visible burst has one deferred publication.");
+            for (int attempt = 0; attempt < 80 && renders == 0; attempt++) await Task.Delay(25);
+            Require(renders == 1 && ReferenceEquals(vm.Snapshot, latest), "The deferred publication coalesces the visible burst.");
+
+            CancellationToken aiToken = default;
+            var unfinished = new TaskCompletionSource<NetMapAiAnalysisResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            analyzer.SetValue(vm, new Func<CancellationToken, Task<NetMapAiAnalysisResponse>>(token =>
+            {
+                aiToken = token;
+                return unfinished.Task.WaitAsync(token);
+            }));
+            var ai = vm.CheckRouteWithAiAsync();
+            Require(vm.IsAiChecking, "The hidden-generation test starts a route analysis.");
+            vm.SetPageActive(false);
+            renders = 0;
+            Publish(latest with { Generation = latest.Generation + 1, Hops = Array.Empty<HopResult>() });
+            for (int attempt = 0; attempt < 80 && !aiToken.IsCancellationRequested; attempt++) await Task.Delay(25);
+            await ai.WaitAsync(TimeSpan.FromSeconds(2));
+            Require(aiToken.IsCancellationRequested && !vm.IsAiChecking && renders == 0,
+                "A hidden route-generation change still cancels stale AI without presenting the page.");
+        }
+        finally
+        {
+            vm.MapChanged -= Rendered;
+            analyzer.SetValue(vm, originalAnalyzer);
+            Publish(fixture);
+            vm.SetPageActive(true);
+            for (int attempt = 0; attempt < 80 && (int)queued.GetValue(vm) != 0; attempt++) await Task.Delay(25);
+            vm.ReportMessage(string.Empty);
+        }
     }
 
     private static async Task VerifyAiResultLifecycle(NetMapPage page, NetMapSession session, NetMapSnapshot fixture)

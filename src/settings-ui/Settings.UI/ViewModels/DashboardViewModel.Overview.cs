@@ -158,6 +158,7 @@ public partial class DashboardViewModel
     private static readonly string[] SystemDetailKeys = ["Device", "Windows", "Processor", "LogicalProcessors", "CpuLoad", "Memory", "Uptime"];
     private readonly Dictionary<string, DashboardSystemValue> systemValues = new();
     private readonly Dictionary<string, DashboardDetail> systemDetailMap = new();
+    private readonly DashboardNetworkObservations networkObservations = new();
     private CancellationTokenSource? overviewCancellation;
     private CancellationTokenSource? systemCancellation;
     private CancellationTokenSource? telemetryCancellation;
@@ -174,7 +175,6 @@ public partial class DashboardViewModel
     private DispatcherQueueTimer? overviewTimer;
     private bool overviewActive;
     private long activityGeneration;
-    private long lastOverviewRefresh;
     private long lastSystemRefresh;
     private DateTimeOffset?[]? systemSampleTimes;
     private DateTime? overviewSampleTime;
@@ -349,10 +349,9 @@ public partial class DashboardViewModel
                     return;
                 }
 
-                if (lastOverviewRefresh == 0 || Stopwatch.GetElapsedTime(lastOverviewRefresh) >= TimeSpan.FromSeconds(10))
-                {
-                    _ = RefreshOverviewAsync();
-                }
+                // Reattach to each retained/in-flight observation independently. A slow
+                // proxy cannot invalidate a completed direct observation on a short visit.
+                _ = RefreshOverviewAsync();
 
                 if (lastSystemRefresh == 0 || Stopwatch.GetElapsedTime(lastSystemRefresh) >= TimeSpan.FromMinutes(1))
                 {
@@ -772,13 +771,12 @@ public partial class DashboardViewModel
                 options = new();
             }
 
-            var probe = new NetworkProbe();
             async Task ObserveAsync(bool proxy)
             {
                 IdentityResult result;
                 try
                 {
-                    result = await probe.ObserveAsync(proxy, options, cancellation.Token).ConfigureAwait(false);
+                    result = await networkObservations.ReadAsync(proxy, options, cancellation.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
                 {
@@ -813,7 +811,6 @@ public partial class DashboardViewModel
             await network.ConfigureAwait(false);
             Publish(() =>
             {
-                lastOverviewRefresh = Stopwatch.GetTimestamp();
                 overviewSampleTime = DateTime.Now;
                 overviewStatusResourceKey = "Dashboard_OverviewUpdated";
                 OverviewStatus = string.Format(CultureInfo.CurrentCulture,

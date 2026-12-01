@@ -488,86 +488,7 @@
 
     <Grid>
         <VisualStateManager.VisualStateGroups>
-                <VisualStateGroup>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditScoreActivityGrid}" MinWidth="840" /></VisualState.StateTriggers></VisualState>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditScoreActivityGrid}" MaxWidth="840" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditHealthScoreColumn.Width" Value="*" />
-                            <Setter Target="AuditHealthActivityColumn.Width" Value="0" />
-                            <Setter Target="AuditScoreActivityGrid.ColumnSpacing" Value="0" />
-                            <Setter Target="AuditActivityCard.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditActivityCard.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditActivityCard.BorderThickness" Value="0,1,0,0" />
-                            <Setter Target="AuditActivityCard.Padding" Value="0,16,0,0" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditPeriodOverview}" MinWidth="620" /></VisualState.StateTriggers></VisualState>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditPeriodOverview}" MaxWidth="620" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditCategoryLayout.MaximumRowsOrColumns" Value="1" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditOverviewGrid}" MinWidth="480" /></VisualState.StateTriggers></VisualState>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditOverviewGrid}" MaxWidth="480" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditScoreCard.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditScoreCard.HorizontalAlignment" Value="Left" />
-                            <Setter Target="AuditScoreSummary.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditScoreSummary.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditScoreSummary.(Grid.ColumnSpan)" Value="2" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditRiskMetrics}" MinWidth="480" /></VisualState.StateTriggers></VisualState>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditRiskMetrics}" MaxWidth="480" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditRiskHighButton.(Grid.ColumnSpan)" Value="3" />
-                            <Setter Target="AuditRiskMediumButton.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditRiskMediumButton.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditRiskMediumButton.(Grid.ColumnSpan)" Value="3" />
-                            <Setter Target="AuditRiskLowButton.(Grid.Row)" Value="2" />
-                            <Setter Target="AuditRiskLowButton.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditRiskLowButton.(Grid.ColumnSpan)" Value="3" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetricsGrid}" MinWidth="520" /></VisualState.StateTriggers></VisualState>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetricsGrid}" MaxWidth="520" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditActivityScansCell.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditActivityFindingsCell.(Grid.Column)" Value="2" />
-                            <Setter Target="AuditActivityFindingsCell.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditActivityDaysCell.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditActivityDaysCell.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditActivityDaysCell.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditActivityHealthCell.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditActivityHealthCell.(Grid.Column)" Value="2" />
-                            <Setter Target="AuditActivityHealthCell.(Grid.ColumnSpan)" Value="2" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetaGrid}" MinWidth="520" /></VisualState.StateTriggers></VisualState>
-                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetaGrid}" MaxWidth="520" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditMetaScanCell.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditMetaFinishedCell.(Grid.Column)" Value="2" />
-                            <Setter Target="AuditMetaFinishedCell.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditMetaWindowCell.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditMetaWindowCell.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditMetaWindowCell.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditMetaEventsCell.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditMetaEventsCell.(Grid.Column)" Value="2" />
-                            <Setter Target="AuditMetaEventsCell.(Grid.ColumnSpan)" Value="2" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
+
                 <VisualStateGroup>
                     <VisualState>
                         <VisualState.StateTriggers>
@@ -591,129 +512,7 @@
                         </VisualState.Setters>
                     </VisualState>
                 </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers>
-                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditCommandHeader}" MinWidth="640" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditHistoryDropDown.HorizontalAlignment" Value="Right" />
-                        </VisualState.Setters>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers>
-                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditCommandHeader}" MaxWidth="640" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="AuditPrimaryCommands.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditHistoryDropDown.(Grid.Row)" Value="1" />
-                            <Setter Target="AuditHistoryDropDown.(Grid.Column)" Value="0" />
-                            <Setter Target="AuditHistoryDropDown.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="AuditHistoryDropDown.HorizontalAlignment" Value="Left" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers>
-                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationCommandHeader}" MinWidth="960" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="OptimizationCommandActions.HorizontalAlignment" Value="Right" />
-                        </VisualState.Setters>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers>
-                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationCommandHeader}" MaxWidth="960" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="OptimizationCommandTitle.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="OptimizationCommandActions.(Grid.Row)" Value="1" />
-                            <Setter Target="OptimizationCommandActions.(Grid.Column)" Value="0" />
-                            <Setter Target="OptimizationCommandActions.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="OptimizationCommandActions.HorizontalAlignment" Value="Left" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers>
-                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=DownloadsCommandHeader}" MinWidth="720" />
-                        </VisualState.StateTriggers>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers>
-                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=DownloadsCommandHeader}" MaxWidth="720" />
-                        </VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="DownloadsCommandTitle.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="DownloadsCommandActions.(Grid.Row)" Value="1" />
-                            <Setter Target="DownloadsCommandActions.(Grid.Column)" Value="0" />
-                            <Setter Target="DownloadsCommandActions.(Grid.ColumnSpan)" Value="2" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryHeader}" MinWidth="680" /></VisualState.StateTriggers>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryHeader}" MaxWidth="680" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="InventoryTitle.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="InventoryActions.(Grid.Row)" Value="1" />
-                            <Setter Target="InventoryActions.(Grid.Column)" Value="0" />
-                            <Setter Target="InventoryActions.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="InventoryActions.HorizontalAlignment" Value="Left" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryMetricsGrid}" MinWidth="600" /></VisualState.StateTriggers>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryMetricsGrid}" MaxWidth="600" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="InventoryObservedTile.(Grid.ColumnSpan)" Value="3" />
-                            <Setter Target="InventoryRecentTile.(Grid.Row)" Value="1" />
-                            <Setter Target="InventoryRecentTile.(Grid.Column)" Value="0" />
-                            <Setter Target="InventoryRecentTile.(Grid.ColumnSpan)" Value="3" />
-                            <Setter Target="InventoryOldTile.(Grid.Row)" Value="2" />
-                            <Setter Target="InventoryOldTile.(Grid.Column)" Value="0" />
-                            <Setter Target="InventoryOldTile.(Grid.ColumnSpan)" Value="3" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryFilters}" MinWidth="560" /></VisualState.StateTriggers>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryFilters}" MaxWidth="560" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="InventorySearchBox.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="InventoryFilterComboBox.(Grid.Row)" Value="1" />
-                            <Setter Target="InventoryFilterComboBox.(Grid.Column)" Value="0" />
-                            <Setter Target="InventoryFilterComboBox.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="InventoryFilterComboBox.HorizontalAlignment" Value="Stretch" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
-                <VisualStateGroup>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationSelectionBar}" MinWidth="480" /></VisualState.StateTriggers>
-                    </VisualState>
-                    <VisualState>
-                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationSelectionBar}" MaxWidth="480" /></VisualState.StateTriggers>
-                        <VisualState.Setters>
-                            <Setter Target="OptimizationSelectionInfo.(Grid.ColumnSpan)" Value="2" />
-                            <Setter Target="OptimizationExecuteButton.(Grid.Row)" Value="1" />
-                            <Setter Target="OptimizationExecuteButton.(Grid.Column)" Value="0" />
-                            <Setter Target="OptimizationExecuteButton.(Grid.ColumnSpan)" Value="2" />
-                        </VisualState.Setters>
-                    </VisualState>
-                </VisualStateGroup>
+
                 <VisualStateGroup x:Name="DetailsPaneDisplayStates">
                     <VisualState x:Name="DetailsPaneOverlay">
                         <VisualState.Setters>
@@ -735,7 +534,7 @@
                    OpenPaneLength="420" PaneBackground="{ThemeResource LayerFillColorDefaultBrush}">
             <SplitView.Pane>
                 <Grid>
-                    <views:FindingDetailsPane x:Name="AiHubFindingDetails" />
+                    <views:FindingDetailsPane x:Name="AiHubFindingDetails" x:Load="False" />
                     <tkcontrols:PropertySizer
                         x:Name="DetailsPaneSizer"
                         x:Uid="AIHub_DetailsResizeHandle" services:RuntimeLocalization.Uid="AIHub_DetailsResizeHandle"
@@ -866,7 +665,113 @@
                                  Severity="{x:Bind ViewModel.StatusSeverity, Mode=OneWay}" AutomationProperties.LiveSetting="Assertive" />
 
                         <!-- TAB 0: SECURITY AUDIT -->
-                        <StackPanel x:Name="AuditPanel" Spacing="16">
+                        <UserControl x:Name="AuditPanel" x:Load="False" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                            <Grid>
+                                <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditScoreActivityGrid}" MinWidth="840" /></VisualState.StateTriggers></VisualState>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditScoreActivityGrid}" MaxWidth="840" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditHealthScoreColumn.Width" Value="*" />
+                                            <Setter Target="AuditHealthActivityColumn.Width" Value="0" />
+                                            <Setter Target="AuditScoreActivityGrid.ColumnSpacing" Value="0" />
+                                            <Setter Target="AuditActivityCard.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditActivityCard.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditActivityCard.BorderThickness" Value="0,1,0,0" />
+                                            <Setter Target="AuditActivityCard.Padding" Value="0,16,0,0" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditPeriodOverview}" MinWidth="620" /></VisualState.StateTriggers></VisualState>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditPeriodOverview}" MaxWidth="620" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditCategoryLayout.MaximumRowsOrColumns" Value="1" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditOverviewGrid}" MinWidth="480" /></VisualState.StateTriggers></VisualState>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditOverviewGrid}" MaxWidth="480" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditScoreCard.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditScoreCard.HorizontalAlignment" Value="Left" />
+                                            <Setter Target="AuditScoreSummary.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditScoreSummary.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditScoreSummary.(Grid.ColumnSpan)" Value="2" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditRiskMetrics}" MinWidth="480" /></VisualState.StateTriggers></VisualState>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditRiskMetrics}" MaxWidth="480" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditRiskHighButton.(Grid.ColumnSpan)" Value="3" />
+                                            <Setter Target="AuditRiskMediumButton.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditRiskMediumButton.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditRiskMediumButton.(Grid.ColumnSpan)" Value="3" />
+                                            <Setter Target="AuditRiskLowButton.(Grid.Row)" Value="2" />
+                                            <Setter Target="AuditRiskLowButton.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditRiskLowButton.(Grid.ColumnSpan)" Value="3" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetricsGrid}" MinWidth="520" /></VisualState.StateTriggers></VisualState>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetricsGrid}" MaxWidth="520" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditActivityScansCell.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditActivityFindingsCell.(Grid.Column)" Value="2" />
+                                            <Setter Target="AuditActivityFindingsCell.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditActivityDaysCell.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditActivityDaysCell.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditActivityDaysCell.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditActivityHealthCell.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditActivityHealthCell.(Grid.Column)" Value="2" />
+                                            <Setter Target="AuditActivityHealthCell.(Grid.ColumnSpan)" Value="2" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetaGrid}" MinWidth="520" /></VisualState.StateTriggers></VisualState>
+                                    <VisualState><VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditActivityMetaGrid}" MaxWidth="520" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditMetaScanCell.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditMetaFinishedCell.(Grid.Column)" Value="2" />
+                                            <Setter Target="AuditMetaFinishedCell.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditMetaWindowCell.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditMetaWindowCell.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditMetaWindowCell.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditMetaEventsCell.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditMetaEventsCell.(Grid.Column)" Value="2" />
+                                            <Setter Target="AuditMetaEventsCell.(Grid.ColumnSpan)" Value="2" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState>
+                                        <VisualState.StateTriggers>
+                                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditCommandHeader}" MinWidth="640" />
+                                        </VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditHistoryDropDown.HorizontalAlignment" Value="Right" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState>
+                                        <VisualState.StateTriggers>
+                                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=AuditCommandHeader}" MaxWidth="640" />
+                                        </VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="AuditPrimaryCommands.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditHistoryDropDown.(Grid.Row)" Value="1" />
+                                            <Setter Target="AuditHistoryDropDown.(Grid.Column)" Value="0" />
+                                            <Setter Target="AuditHistoryDropDown.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="AuditHistoryDropDown.HorizontalAlignment" Value="Left" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                                <StackPanel Spacing="16">
                             <Border x:Name="AuditWorkflowCard"
                                     Style="{StaticResource AiHubSectionSurfaceStyle}" Padding="14,12"
                                     Visibility="{x:Bind AuditResultStatusVisibility(ViewModel.SidebarWorkflowVisible, ViewModel.IsAuditing, ViewModel.IsAiAnalyzing), Mode=OneWay}">
@@ -1280,11 +1185,9 @@
                                                 </Button>
                                             </Grid>
 
-
-
                                         </StackPanel>
                                     </Border>
-                                    <Border x:Name="AuditFindingsCard" Padding="0" VerticalAlignment="Top"
+                                    <Border x:Name="AuditFindingsCard" x:Load="False" Padding="0" VerticalAlignment="Top"
                                         Visibility="{x:Bind ViewModel.ShowAuditFindings, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
                                         <StackPanel Spacing="12">
                                             <tkcontrols:WrapPanel HorizontalSpacing="12" VerticalSpacing="8">
@@ -1529,12 +1432,12 @@
 
                             <Border x:Name="AuditAiReport"
                                     Visibility="{x:Bind ViewModel.HasAiReport, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
-                                <Expander x:Name="AuditReportExpander" x:Uid="AIHub_Fluent_ReportExpander" services:RuntimeLocalization.Uid="AIHub_Fluent_ReportExpander"
+                                <Expander x:Name="AuditReportExpander" x:Uid="AIHub_Fluent_ReportExpander" services:RuntimeLocalization.Uid="AIHub_Fluent_ReportExpander" Expanding="OnAuditReportExpanding"
                                           Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                           BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                           CornerRadius="{StaticResource OverlayCornerRadius}"
                                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                    <StackPanel Spacing="14" Padding="4,6">
+                                    <StackPanel x:Name="AuditReportContent" x:Load="False" Spacing="14" Padding="4,6">
                                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                                             <Border Style="{StaticResource KitIconBadgeSmallStyle}">
                                                 <FontIcon Glyph="&#xE9D9;" FontSize="14" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
@@ -1588,10 +1491,70 @@
                                     </StackPanel>
                                 </Expander>
                             </Border>
-                        </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </UserControl>
 
                         <!-- TAB 1: SPACE OPTIMIZATION -->
-                        <StackPanel x:Name="OptimizationPanel" Spacing="16" HorizontalAlignment="Stretch" Visibility="Collapsed">
+                        <UserControl x:Name="OptimizationPanel" x:Load="False" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                            <Grid>
+                                <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup>
+                                    <VisualState>
+                                        <VisualState.StateTriggers>
+                                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationCommandHeader}" MinWidth="960" />
+                                        </VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="OptimizationCommandActions.HorizontalAlignment" Value="Right" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState>
+                                        <VisualState.StateTriggers>
+                                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationCommandHeader}" MaxWidth="960" />
+                                        </VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="OptimizationCommandTitle.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="OptimizationCommandActions.(Grid.Row)" Value="1" />
+                                            <Setter Target="OptimizationCommandActions.(Grid.Column)" Value="0" />
+                                            <Setter Target="OptimizationCommandActions.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="OptimizationCommandActions.HorizontalAlignment" Value="Left" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState>
+                                        <VisualState.StateTriggers>
+                                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=DownloadsCommandHeader}" MinWidth="720" />
+                                        </VisualState.StateTriggers>
+                                    </VisualState>
+                                    <VisualState>
+                                        <VisualState.StateTriggers>
+                                            <ui:ControlSizeTrigger TargetElement="{Binding ElementName=DownloadsCommandHeader}" MaxWidth="720" />
+                                        </VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="DownloadsCommandTitle.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="DownloadsCommandActions.(Grid.Row)" Value="1" />
+                                            <Setter Target="DownloadsCommandActions.(Grid.Column)" Value="0" />
+                                            <Setter Target="DownloadsCommandActions.(Grid.ColumnSpan)" Value="2" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup>
+                                    <VisualState>
+                                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationSelectionBar}" MinWidth="480" /></VisualState.StateTriggers>
+                                    </VisualState>
+                                    <VisualState>
+                                        <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=OptimizationSelectionBar}" MaxWidth="480" /></VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="OptimizationSelectionInfo.(Grid.ColumnSpan)" Value="2" />
+                                            <Setter Target="OptimizationExecuteButton.(Grid.Row)" Value="1" />
+                                            <Setter Target="OptimizationExecuteButton.(Grid.Column)" Value="0" />
+                                            <Setter Target="OptimizationExecuteButton.(Grid.ColumnSpan)" Value="2" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                                <StackPanel Spacing="16">
                             <Border x:Name="OptimizationWorkflowCard"
                                     Style="{StaticResource AiHubSectionSurfaceStyle}"
                                     Visibility="{x:Bind ViewModel.IsWorkflowVisible, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
@@ -1813,7 +1776,7 @@
                                                 </StackPanel>
                                             </Grid>
                                             <Border CornerRadius="4" Padding="6,2" Background="{ThemeResource SubtleFillColorSecondaryBrush}" HorizontalAlignment="Left" Margin="0,4,0,0">
-                                                <TextBlock Text="{x:Bind ViewModel.DownloadsPath}" FontSize="{ThemeResource KitFontSize11}" services:TypographyResources.BaseFontSize="11" TextTrimming="CharacterEllipsis"
+                                                <TextBlock Text="{x:Bind ViewModel.DownloadsPath, Mode=OneWay}" FontSize="{ThemeResource KitFontSize11}" services:TypographyResources.BaseFontSize="11" TextTrimming="CharacterEllipsis"
                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" FontFamily="{StaticResource KitMonoFontFamily}" />
                                             </Border>
                                             <TextBlock Text="{x:Bind ViewModel.DownloadsResultSummary, Mode=OneWay}" TextWrapping="Wrap" FontSize="{ThemeResource KitFontSize12}" services:TypographyResources.BaseFontSize="12" FontWeight="Medium" Margin="0,2,0,0" />
@@ -1953,12 +1916,12 @@
                                 </StackPanel>
                             </Border>
 
-                            <Expander x:Name="OptimizationHistoryExpander" x:Uid="AIHub_Fluent_HistoryExpander" services:RuntimeLocalization.Uid="AIHub_Fluent_HistoryExpander"
+                            <Expander x:Name="OptimizationHistoryExpander" x:Uid="AIHub_Fluent_HistoryExpander" services:RuntimeLocalization.Uid="AIHub_Fluent_HistoryExpander" Expanding="OnOptimizationHistoryExpanding"
                                       Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                       BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                       CornerRadius="{StaticResource OverlayCornerRadius}"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                <StackPanel Spacing="12" Padding="4,6">
+                                <StackPanel x:Name="OptimizationHistoryContent" x:Load="False" Spacing="12" Padding="4,6">
                                     <tkcontrols:WrapPanel HorizontalSpacing="12" VerticalSpacing="8">
                                         <TextBlock x:Uid="AIHub_OptimizationHistoryTitle" services:RuntimeLocalization.Uid="AIHub_OptimizationHistoryTitle" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="{ThemeResource KitFontSize16}" services:TypographyResources.BaseFontSize="16"
                                                    VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" />
@@ -2004,12 +1967,63 @@
                                 </StackPanel>
                             </Expander>
 
-                            <Expander x:Name="InventoryExpander" x:Uid="AIHub_Fluent_InventoryExpander" services:RuntimeLocalization.Uid="AIHub_Fluent_InventoryExpander"
+                            <Expander x:Name="InventoryExpander" x:Uid="AIHub_Fluent_InventoryExpander" services:RuntimeLocalization.Uid="AIHub_Fluent_InventoryExpander" Expanding="OnInventoryExpanding"
                                       Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                       BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                       CornerRadius="{StaticResource OverlayCornerRadius}"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                <StackPanel x:Name="InventoryPanel" AutomationProperties.AutomationId="InventoryPanel" Spacing="14" Padding="4,6">
+                                <UserControl x:Name="InventoryPanel" x:Load="False" AutomationProperties.AutomationId="InventoryPanel" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                                    <Grid>
+                                        <VisualStateManager.VisualStateGroups>
+                                        <VisualStateGroup>
+                                            <VisualState>
+                                                <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryHeader}" MinWidth="680" /></VisualState.StateTriggers>
+                                            </VisualState>
+                                            <VisualState>
+                                                <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryHeader}" MaxWidth="680" /></VisualState.StateTriggers>
+                                                <VisualState.Setters>
+                                                    <Setter Target="InventoryTitle.(Grid.ColumnSpan)" Value="2" />
+                                                    <Setter Target="InventoryActions.(Grid.Row)" Value="1" />
+                                                    <Setter Target="InventoryActions.(Grid.Column)" Value="0" />
+                                                    <Setter Target="InventoryActions.(Grid.ColumnSpan)" Value="2" />
+                                                    <Setter Target="InventoryActions.HorizontalAlignment" Value="Left" />
+                                                </VisualState.Setters>
+                                            </VisualState>
+                                        </VisualStateGroup>
+                                        <VisualStateGroup>
+                                            <VisualState>
+                                                <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryMetricsGrid}" MinWidth="600" /></VisualState.StateTriggers>
+                                            </VisualState>
+                                            <VisualState>
+                                                <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryMetricsGrid}" MaxWidth="600" /></VisualState.StateTriggers>
+                                                <VisualState.Setters>
+                                                    <Setter Target="InventoryObservedTile.(Grid.ColumnSpan)" Value="3" />
+                                                    <Setter Target="InventoryRecentTile.(Grid.Row)" Value="1" />
+                                                    <Setter Target="InventoryRecentTile.(Grid.Column)" Value="0" />
+                                                    <Setter Target="InventoryRecentTile.(Grid.ColumnSpan)" Value="3" />
+                                                    <Setter Target="InventoryOldTile.(Grid.Row)" Value="2" />
+                                                    <Setter Target="InventoryOldTile.(Grid.Column)" Value="0" />
+                                                    <Setter Target="InventoryOldTile.(Grid.ColumnSpan)" Value="3" />
+                                                </VisualState.Setters>
+                                            </VisualState>
+                                        </VisualStateGroup>
+                                        <VisualStateGroup>
+                                            <VisualState>
+                                                <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryFilters}" MinWidth="560" /></VisualState.StateTriggers>
+                                            </VisualState>
+                                            <VisualState>
+                                                <VisualState.StateTriggers><ui:ControlSizeTrigger TargetElement="{Binding ElementName=InventoryFilters}" MaxWidth="560" /></VisualState.StateTriggers>
+                                                <VisualState.Setters>
+                                                    <Setter Target="InventorySearchBox.(Grid.ColumnSpan)" Value="2" />
+                                                    <Setter Target="InventoryFilterComboBox.(Grid.Row)" Value="1" />
+                                                    <Setter Target="InventoryFilterComboBox.(Grid.Column)" Value="0" />
+                                                    <Setter Target="InventoryFilterComboBox.(Grid.ColumnSpan)" Value="2" />
+                                                    <Setter Target="InventoryFilterComboBox.HorizontalAlignment" Value="Stretch" />
+                                                </VisualState.Setters>
+                                            </VisualState>
+                                        </VisualStateGroup>
+                                    </VisualStateManager.VisualStateGroups>
+                                        <StackPanel Spacing="14" Padding="4,6">
                                     <Grid x:Name="InventoryHeader" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="12">
                                         <StackPanel x:Name="InventoryTitle" Spacing="5">
                                             <TextBlock x:Uid="AIHub_Inventory_Title" services:RuntimeLocalization.Uid="AIHub_Inventory_Title" Style="{StaticResource SubtitleTextBlockStyle}" FontSize="{ThemeResource KitFontSize18}" services:TypographyResources.BaseFontSize="18"
@@ -2082,9 +2096,13 @@
                                         <TextBlock x:Name="InventoryNoMatches" x:Uid="AIHub_Inventory_NoMatches" services:RuntimeLocalization.Uid="AIHub_Inventory_NoMatches" TextWrapping="Wrap" FontSize="{ThemeResource KitFontSize12}" services:TypographyResources.BaseFontSize="12"
                                                    Visibility="{x:Bind ViewModel.Inventory.HasFilteredRows, Mode=OneWay, Converter={StaticResource ReverseBoolToVisibilityConverter}}" />
                                     </StackPanel>
-                                </StackPanel>
+                                        </StackPanel>
+                                    </Grid>
+                                </UserControl>
                             </Expander>
-                        </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </UserControl>
 
                         <!-- TAB 2: TASK POLICIES -->
                         <StackPanel x:Name="TaskPolicyPanel" x:Load="False" Spacing="16" Visibility="Collapsed">
@@ -2148,7 +2166,8 @@
                                         x:Name="AiTaskPolicyContentBox"
                                         x:Uid="AIHub_TaskPolicyContentBox" services:RuntimeLocalization.Uid="AIHub_TaskPolicyContentBox"
                                         Loaded="OnTaskPolicyContentLoaded"
-                                        Text="{x:Bind ViewModel.AiHub.CurrentPolicyContent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                        Unloaded="OnTaskPolicyContentUnloaded"
+                                        TextChanging="OnTaskPolicyTextChanging"
                                         IsReadOnly="{x:Bind ViewModel.AiHub.CanEditPolicies, Mode=OneWay, Converter={StaticResource BoolNegationConverter}}"
                                         AcceptsReturn="True"
                                         TextWrapping="Wrap"
@@ -2162,6 +2181,7 @@
 
                                     <Border
                                         x:Name="AiTaskPolicyPreviewHost"
+                                        x:Load="False"
                                         Style="{StaticResource KitRecessedSurfaceStyle}"
                                         Padding="14,12"
                                         Visibility="Collapsed">
@@ -2173,7 +2193,6 @@
                                             VerticalScrollBarVisibility="Auto">
                                             <tkcontrols:MarkdownTextBlock
                                                 x:Name="AiTaskPolicyPreview"
-                                                Text="{x:Bind ViewModel.AiHub.CurrentPolicyContent, Mode=OneWay}"
                                                 IsTextSelectionEnabled="True"
                                                 UsePipeTables="True"
                                                 UseTaskLists="True" />

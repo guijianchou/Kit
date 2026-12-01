@@ -364,6 +364,7 @@ namespace Kit.Settings.UI.ViewModels
 
             isDisposed = true;
             SetOverviewActive(false);
+            networkObservations.Dispose();
             SetUpdateStatusActive(false);
             base.Dispose();
             quickAccessViewModel.PropertyChanged -= OnQuickAccessPropertyChanged;

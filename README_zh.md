@@ -4,9 +4,9 @@
 
 Kit 是基于 [Microsoft PowerToys](https://github.com/microsoft/PowerToys) 的 Windows 11 本地工具集（同步对齐上游 PowerToys **v0.102.3101** 代码）。它复用 Runner、原生模块接口和 WinUI 3 设置框架，整合系统工具、本地服务管理、网络诊断与 AI 辅助维护。
 
-当前源码版本：**3.8.1**，以 [src/Version.props](src/Version.props) 为准。Kit 使用独立的配置目录、窗口标识和备份路径，可与官方 PowerToys 区分使用；不包含上游的自动更新与遥测流程。
+当前源码版本：**3.8.2**，以 [src/Version.props](src/Version.props) 为准。Kit 使用独立的配置目录、窗口标识和备份路径，可与官方 PowerToys 区分使用；不包含上游的自动更新与遥测流程。
 
-**3.8.1** 统一“更新 AI 报告”入口，点击“周报”即可生成最近七天 Full 报告，精简环境信息并自动换行，按复核发现显示稳定性评分；同时优化 WinGet 的 Mica 层次和未知进度静态提示，将 Recent Codex calls 移至 Session activity 上方，并恢复被 Explorer 拒绝的托盘主题更新。完整内容见[发布说明](changelog.md#更新日志)。
+**3.8.2** 聚焦设置打开和页面切换：关闭到托盘时保留已访问页面，Home 复用近期网络观测和已解码的 Quick Access 图标；AI Hub 延后耗时初始化并保留已访问的标签内容，WinGet 区分正在检测与版本号未知，返回时及时刷新状态。隐藏页面合并显示更新，同时保留运行中的任务和草稿。完整内容见[发布说明](changelog.md#更新日志)。
 
 [功能概览](#1-功能概览) · [主框架](#2-主框架) · [插件](#3-插件) · [构建与发布](#4-构建与发布) · [数据与日志](#5-数据与日志) · [开发与扩展](#6-开发与扩展)
 

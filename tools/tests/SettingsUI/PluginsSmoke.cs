@@ -18,8 +18,9 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Markup;
 
 // The plugin suite uses the same apphost, fake IPC, typography and screenshot
-// helpers as the original suite. All modules remain disabled throughout. The
-// wrapper isolates Localserver catalogs before any page can recover services.
+// helpers as the original suite. Persisted modules remain disabled; Localserver
+// stability checks briefly exercise its in-memory gate without starting services.
+// The wrapper isolates Localserver catalogs before any page can recover services.
 internal static partial class TypographySmoke
 {
     private static readonly List<object> PluginGeometry = new();
@@ -60,6 +61,22 @@ internal static partial class TypographySmoke
         {
             await Navigate(pageType);
             var page = (Page)NavigationService.Frame.Content;
+            if (page is LocalserverPage or UDPtestPage)
+            {
+                App.GetSettingsWindow().AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 1000));
+                await PluginSettle();
+                string module = page is LocalserverPage ? "Localserver" : "UDPtest";
+                Log("Plugin stability checks START: " + module);
+                if (page is LocalserverPage)
+                    await LocalserverRenderingChecks.Run(Report, isolatedCatalog: true);
+                else
+                    await UDPtestRenderingChecks.Run(Report);
+                Require(ReferenceEquals(NavigationService.Frame.Content, page), module + " stability checks must retain the cached page.");
+                await PluginSettle();
+                VerifyPluginSafety(page);
+                Log("Plugin stability checks PASS: " + module);
+            }
+
             await PreparePluginLayout(page);
             await PluginSettle();
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
@@ -160,7 +177,7 @@ internal static partial class TypographySmoke
                 local.ViewModel.SelectedLine = local.ViewModel.Lines[0];
                 Require(local.ViewModel.Lines[0].ConfigVisibility == Visibility.Visible, "The first Localserver fixture exposes its actual service configuration editors.");
                 Require(!(bool)typeof(LocalserverViewModel).GetField("_hasUnsavedChanges", PrivateInstance).GetValue(local.ViewModel), "Read-only Localserver fixtures must not dirty the catalog.");
-                Log("Localserver has two inert in-memory rows, one expanded. No recovery/start/save API invoked.");
+                Log("Localserver layout adds two inert in-memory rows, one expanded. No start/save API invoked.");
                 break;
             case UDPtestPage udp:
                 await ((Task)typeof(UDPtestViewModel).GetField("_initializationTask", PrivateInstance).GetValue(udp.ViewModel)).WaitAsync(TimeSpan.FromSeconds(15));

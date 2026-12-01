@@ -252,8 +252,7 @@ namespace Kit.Settings.UI
                     if (settingsWindow is { } window)
                     {
                         // Runner exit overrides background-work keepalive, but still flushes edits.
-                        window.KeepAliveForBackgroundWork = null;
-                        window.Close();
+                        window.CloseForShutdown();
                     }
                     else
                     {

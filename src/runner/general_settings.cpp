@@ -119,6 +119,11 @@ static bool enable_warnings_elevated_apps = true;
 static bool enable_quick_access = false;
 static DashboardSortOrder dashboard_sort_order = DashboardSortOrder::Alphabetical;
 
+bool is_quick_access_enabled()
+{
+    return enable_quick_access;
+}
+
 json::JsonObject GeneralSettings::to_json()
 {
     json::JsonObject result;
@@ -226,6 +231,7 @@ GeneralSettings get_general_settings()
         else
         {
             const json::JsonObject& loaded = *loaded_opt;
+            settings.durableSettings = loaded;
 
             if (json::has(loaded, L"enabled", json::JsonValueType::Object))
             {

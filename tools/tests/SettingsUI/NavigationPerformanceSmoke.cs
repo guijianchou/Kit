@@ -31,7 +31,7 @@ internal static class NavigationPerformanceSmoke
     private static readonly bool Baseline = Environment.GetEnvironmentVariable("KIT_NAV_BASELINE") == "1";
     private static readonly Dictionary<Type, HashSet<int>> Instances = new();
     private static readonly Dictionary<Type, HashSet<int>> ViewModels = new();
-    private static readonly List<(string Page, double Loaded, double Rendered)> Timings = new();
+    private static readonly List<(string Page, double Loaded, double Rendered, double HeartbeatMax, double HeartbeatP95)> Timings = new();
     private static readonly ConditionalWeakTable<object, Identity> Identities = new();
     private static int nextIdentity;
     private sealed class Identity { public int Id = ++nextIdentity; public bool Prepared; }
@@ -42,6 +42,7 @@ internal static class NavigationPerformanceSmoke
     {
         File.WriteAllText(Report, "Real WinUI; synthetic UDP history; no AI requests or UDP/network probes. Baseline=" + Baseline + "\n");
         Log("Dashboard sampling is disposed before Loaded to isolate visual navigation; memory checkpoints describe this synthetic harness, not whole-application peak RAM.");
+        Log("Each navigation observes dispatcher responsiveness for 300ms after the next Rendering callback. Rendering is not display presentation; heartbeat timings are synthetic UI-queue latency, not real background workload or proof of complete quiescence.");
         try
         {
             // The wrapper temporarily disables AI and restores its exact configuration bytes.
@@ -112,7 +113,6 @@ internal static class NavigationPerformanceSmoke
         for (int visit = 0; visit < pages.Length * 6; visit++)
         {
             await Navigate(pages[visit % pages.Length], warmup: false);
-            await Task.Delay(75);
         }
 
         VerifyHistoryVisuals((UDPtestPage)NavigationService.Frame.Content);
@@ -121,7 +121,7 @@ internal static class NavigationPerformanceSmoke
             Log($"INSTANCES {type.Name}: pages={Instances[type].Count}, viewModels={ViewModels[type].Count}");
             if (!Baseline) Require(Instances[type].Count == 1 && ViewModels[type].Count == 1, type.Name + " must reuse one page and view model.");
             var times = Timings.Where(item => item.Page == type.Name).ToArray();
-            Log($"SUMMARY {type.Name}: n={times.Length}, loadedMedianMs={Median(times.Select(item => item.Loaded)):F2}, loadedMaxMs={times.Max(item => item.Loaded):F2}, renderMedianMs={Median(times.Select(item => item.Rendered)):F2}, renderMaxMs={times.Max(item => item.Rendered):F2}");
+            Log($"SUMMARY {type.Name}: n={times.Length}, loadedMedianMs={Median(times.Select(item => item.Loaded)):F2}, loadedMaxMs={times.Max(item => item.Loaded):F2}, renderMedianMs={Median(times.Select(item => item.Rendered)):F2}, renderMaxMs={times.Max(item => item.Rendered):F2}, heartbeatMaxDispatchMs={times.Max(item => item.HeartbeatMax):F2}, heartbeatP95MedianMs={Median(times.Select(item => item.HeartbeatP95)):F2}");
         }
         Log($"JOURNAL back={NavigationService.Frame.BackStack.Count}, forward={NavigationService.Frame.ForwardStack.Count}");
         if (!Baseline) Require(NavigationService.Frame.BackStack.Count <= 16, "Navigation journal must be bounded to sixteen entries.");
@@ -191,8 +191,33 @@ internal static class NavigationPerformanceSmoke
         double loadedMs = watch.Elapsed.TotalMilliseconds;
         await NextRendering();
         double renderMs = watch.Elapsed.TotalMilliseconds;
-        Log($"NAV {(warmup ? "cold" : "warm")} {type.Name}: loadedMs={loadedMs:F2}, nextRenderingMs={renderMs:F2}, instance={Identify(page).Id}, back={NavigationService.Frame.BackStack.Count}");
-        if (!warmup) Timings.Add((type.Name, loadedMs, renderMs));
+        var heartbeat = await ObserveDispatcher(page.DispatcherQueue);
+        Log($"NAV {(warmup ? "cold" : "warm")} {type.Name}: loadedMs={loadedMs:F2}, nextRenderingMs={renderMs:F2}, instance={Identify(page).Id}, back={NavigationService.Frame.BackStack.Count}, postRenderObservedMs={heartbeat.Elapsed:F2}, heartbeatSamples={heartbeat.Samples}, heartbeatMaxDispatchMs={heartbeat.Maximum:F2}, heartbeatP95DispatchMs={heartbeat.P95:F2}");
+        if (!warmup) Timings.Add((type.Name, loadedMs, renderMs, heartbeat.Maximum, heartbeat.P95));
+    }
+
+    private static async Task<(int Samples, double Maximum, double P95, double Elapsed)> ObserveDispatcher(DispatcherQueue dispatcher)
+    {
+        // A UI timer would only start measuring after the UI became available.
+        // Enqueue from the pool and timestamp before enqueueing. Keep one callback
+        // outstanding so the probe cannot flood or monopolize the dispatcher.
+        return await Task.Run(async () =>
+        {
+            var observation = Stopwatch.StartNew();
+            var delays = new List<double>();
+            while (observation.Elapsed < TimeSpan.FromMilliseconds(300))
+            {
+                var dispatched = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
+                long queuedAt = Stopwatch.GetTimestamp();
+                Require(dispatcher.TryEnqueue(DispatcherQueuePriority.Normal,
+                    () => dispatched.TrySetResult(Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds)), "Dispatcher rejected a navigation heartbeat.");
+                delays.Add(await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false));
+                await Task.Delay(16).ConfigureAwait(false);
+            }
+
+            delays.Sort();
+            return (delays.Count, delays[^1], delays[Math.Max(0, (int)Math.Ceiling(delays.Count * 0.95) - 1)], observation.Elapsed.TotalMilliseconds);
+        });
     }
 
     private static async Task NextRendering()

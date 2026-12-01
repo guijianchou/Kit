@@ -122,6 +122,7 @@ namespace
     HMENU h_sub_menu = nullptr;
     bool double_click_timer_running = false;
     bool double_clicked = false;
+    bool single_click_handled = false;
     constexpr UINT_PTR tray_click_timer_id = 1;
     constexpr UINT_PTR tray_refresh_timer_id = 2;
     constexpr unsigned int tray_refresh_retry_limit = 3;
@@ -223,11 +224,12 @@ void handle_tray_command(HWND window, const WPARAM command_id, LPARAM lparam)
 void click_timer_elapsed()
 {
     double_click_timer_running = false;
-    if (!double_clicked)
+    if (!double_clicked && !single_click_handled)
     {
-        Trace::TrayIconLeftClick(get_general_settings().enableQuickAccess);
+        const bool quick_access_enabled = is_quick_access_enabled();
+        Trace::TrayIconLeftClick(quick_access_enabled);
 
-        if (get_general_settings().enableQuickAccess)
+        if (quick_access_enabled)
         {
             open_quick_access_flyout_window();
         }
@@ -236,6 +238,8 @@ void click_timer_elapsed()
             open_settings_window(std::nullopt);
         }
     }
+
+    single_click_handled = false;
 }
 
 LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
@@ -271,6 +275,7 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
         KillTimer(window, tray_refresh_timer_id);
         double_click_timer_running = false;
         double_clicked = false;
+        single_click_handled = false;
         cancel_settings_window_startup();
         Logger::info(L"Runner WM_DESTROY, system_session_ending={}", g_system_session_ending);
         if (!g_system_session_ending)
@@ -353,7 +358,7 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
             case WM_RBUTTONUP:
             case WM_CONTEXTMENU:
             {
-                bool quick_access_enabled = get_general_settings().enableQuickAccess;
+                const bool quick_access_enabled = is_quick_access_enabled();
 
                 Trace::TrayIconRightClick(quick_access_enabled);
 
@@ -440,6 +445,16 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
                     // start timer for detecting single or double click
                     double_click_timer_running = true;
                     double_clicked = false;
+                    single_click_handled = false;
+
+                    if (!is_quick_access_enabled())
+                    {
+                        // Both gestures open Settings. Act now and keep the timer
+                        // only to absorb the double-click notification/second up.
+                        single_click_handled = true;
+                        Trace::TrayIconLeftClick(false);
+                        open_settings_window(std::nullopt);
+                    }
 
                     // Keep click state and window actions on the tray UI thread.
                     // A window timer is cancelled on destruction; no detached
@@ -454,10 +469,13 @@ LRESULT __stdcall tray_icon_window_proc(HWND window, UINT message, WPARAM wparam
             }
             case WM_LBUTTONDBLCLK:
             {
-                Trace::TrayIconDoubleClick(get_general_settings().enableQuickAccess);
+                Trace::TrayIconDoubleClick(is_quick_access_enabled());
 
                 double_clicked = true;
-                open_settings_window(std::nullopt);
+                if (!single_click_handled)
+                {
+                    open_settings_window(std::nullopt);
+                }
                 break;
             }
             break;

@@ -31,7 +31,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 
-internal static class AiHubUxSmoke
+internal static partial class AiHubUxSmoke
 {
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly string Output = Environment.GetEnvironmentVariable("KIT_AI_HUB_UX_TEST_OUTPUT");
@@ -93,6 +93,13 @@ internal static class AiHubUxSmoke
             EnsureNoWorker();
             return;
         }
+        if (Environment.GetEnvironmentVariable("KIT_AIHUB_LOADING_ONLY") == "1")
+        {
+            await CheckFirstOpenAndTabs();
+            EnsureNoWorker();
+            return;
+        }
+
         await CheckPoliciesRequestedDuringInitialization();
         await Navigate(typeof(AIHubPage));
         var page = (AIHubPage)NavigationService.Frame.Content;
@@ -101,6 +108,30 @@ internal static class AiHubUxSmoke
             new AuditEvidenceSession((_, _, _, _, _) => Task.FromResult(new AuditEvidenceBatch([], [], []))));
         await vm.AiHub.Initialization;
         await WaitUntil(() => !Field<bool>(vm, "_loadingOptimizationHistory"));
+        if (Environment.GetEnvironmentVariable("KIT_AIHUB_LAYOUTS_ONLY") == "1")
+        {
+            await WaitForVisiblePagePart<FrameworkElement>(page, "AuditPanel");
+            general.SettingsConfig.Enabled.AiHub = true;
+            vm.RefreshEnabledState();
+            await CheckPolicyDrafts(page);
+            vm.ActiveTabIndex = 1;
+            await WaitForVisiblePagePart<FrameworkElement>(page, "OptimizationPanel");
+            InjectCandidates(vm);
+            await WaitUntil(() => vm.OptimizationCategories.Count > 0 && vm.CacheGroups.Count > 0
+                && vm.OptimizationCategories.Sum(category => category.VisibleItems.Count) == 258);
+            vm.SelectAllCandidatesCommand.Execute(null);
+            foreach (var category in vm.OptimizationCategories) category.IsExpanded = true;
+            foreach (var family in vm.CacheGroups) family.IsExpanded = true;
+            Require(vm.SelectedCandidatesCount == 256, "Layout fixtures must retain all approved candidates and their selection summary.");
+            Invoke(vm, "ApplyInventoryReport", InventoryFixture());
+            Invoke(vm, "ApplyHistoricalAudit", FluentAuditFixture());
+            AddHistoryFixture(vm);
+            await WaitUntil(() => vm.Inventory.HasRows && vm.OverviewFindings.Count == 6 && vm.OptimizationHistory.Count == 1);
+            Log("Layout fixtures ready: 258 candidate rows, 256 approved selections, expanded cache families, six inventory scopes, six audit findings and one execution-history record.");
+            await CheckScrollAndLayouts(page);
+            EnsureNoWorker();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("KIT_STABILITY_LIVE_DOCUMENT") is string liveDocument && !string.IsNullOrEmpty(liveDocument))
         {
             await WindowsStabilityUiChecks.RenderSavedAsync(liveDocument, Output);
@@ -131,6 +162,7 @@ internal static class AiHubUxSmoke
         await CheckScanButtonBoundState(page, "module-enabled");
         await CheckEnableCardAndHealthLayout(page, "module-enabled");
         await CheckScanButtonNavigation(page);
+        await CheckPresentationActivity(page);
         if (Environment.GetEnvironmentVariable("KIT_AIHUB_SCAN_NAV_ONLY") == "1")
         {
             EnsureNoWorker();
@@ -238,8 +270,8 @@ internal static class AiHubUxSmoke
         {
             Require(candidates.Length == 0 && selected == 0, "Diagnosis UI fixtures must run before synthetic cleanup candidates are inserted.");
             vm.ActiveTabIndex = 1;
-            await NextRendering();
-            var card = (FrameworkElement)page.FindName("OptimizationDiagnosisCard");
+            await WaitForVisiblePagePart<FrameworkElement>(page, "OptimizationPanel");
+            var card = await WaitForVisiblePagePart<FrameworkElement>(page, "OptimizationDiagnosisCard");
             Require(card != null && card.Visibility == Visibility.Visible && card.ActualWidth > 0,
                 "The system diagnosis card must be rendered in Optimization.");
             var analyze = Descendants(card).OfType<Button>().Single(button => AutomationProperties.GetAutomationId(button) == "AIHub_DiagnoseSystemButton");
@@ -348,12 +380,10 @@ internal static class AiHubUxSmoke
         var vm = page.ViewModel;
         var sections = (Selector)page.FindName("AiHubSections");
         sections.SelectedIndex = 2;
-        await WaitUntil(() => vm.ActiveTabIndex == 2 && vm.AiHub.PoliciesLoaded && !vm.AiHub.IsBusy);
-        await NextRendering();
-        page.UpdateLayout();
-        var panel = (FrameworkElement)page.FindName("TaskPolicyPanel");
-        var editor = (TextBox)page.FindName("AiTaskPolicyContentBox");
-        var policies = (Selector)page.FindName("AiTaskPolicySegmented");
+        var panel = await WaitForVisiblePagePart<FrameworkElement>(page, "TaskPolicyPanel");
+        var editor = await WaitForVisiblePagePart<TextBox>(page, "AiTaskPolicyContentBox");
+        await WaitUntil(() => vm.ActiveTabIndex == 2 && vm.AiHub.CanEditPolicies && Field<bool>(page, "_taskPolicyEditorReady"));
+        var policies = Field<Selector>(page, "AiTaskPolicySegmented");
         Log($"First policy visit: activeTab={vm.ActiveTabIndex}, panel={panel?.Visibility}, size={panel?.ActualWidth:F0}x{panel?.ActualHeight:F0}, editorLength={editor?.Text.Length}, currentLength={vm.AiHub.CurrentPolicyContent.Length}, canEdit={vm.AiHub.CanEditPolicies}");
         Require(panel != null && panel.Visibility == Visibility.Visible && panel.ActualWidth > 0 && panel.ActualHeight > 0,
             "The first Task policies selection must render its panel without switching away and back.");
@@ -407,6 +437,8 @@ internal static class AiHubUxSmoke
         policies.SelectedIndex = 1;
         await Navigate(typeof(GeneralPage));
         await Navigate(typeof(AIHubPage));
+        await WaitForVisiblePagePart<TextBox>(page, "AiTaskPolicyContentBox");
+        await WaitUntil(() => Field<bool>(page, "_taskPolicyEditorReady"));
         Require(ReferenceEquals(NavigationService.Frame.Content, page), "Policy revisit must exercise the cached page.");
         Require(vm.ActiveTabIndex == 2 && panel.Visibility == Visibility.Visible && editor.ActualHeight > 0
             && NormalizeNewlines(editor.Text) == NormalizeNewlines(optimizationSaved),
@@ -604,7 +636,7 @@ internal static class AiHubUxSmoke
         var inventoryExpander = (Expander)page.FindName("InventoryExpander");
         Require(!inventoryExpander.IsExpanded, "Read-only inventory must begin collapsed.");
         inventoryExpander.IsExpanded = true;
-        await NextRendering();
+        await WaitForVisiblePagePart<FrameworkElement>(page, "InventoryPanel");
         Require(vm.CanAnalyzeStorage && vm.AnalyzeStorageCommand.CanExecute(null) && !vm.AiHub.IsEnabled,
             "Local inventory must be available without enabling the shared AI service.");
         var candidates = vm.OptimizationCandidates.ToArray();
@@ -1848,6 +1880,19 @@ internal static class AiHubUxSmoke
             await NextRendering();
             var firstBounds = first.TransformToVisual(cards).TransformBounds(new Windows.Foundation.Rect(0, 0, first.ActualWidth, first.ActualHeight));
             var secondBounds = second.TransformToVisual(cards).TransformBounds(new Windows.Foundation.Rect(0, 0, second.ActualWidth, second.ActualHeight));
+            var categoryLayout = (UniformGridLayout)cards.Layout;
+            Log($"CATEGORY LAYOUT {theme}/{width}: window={App.GetSettingsWindow().AppWindow.Size.Width}, page={page.ActualWidth:F1}, overview={overview.ActualWidth:F1}, cards={cards.ActualWidth:F1}, maximumColumns={categoryLayout.MaximumRowsOrColumns}, minimumItem={categoryLayout.MinItemWidth:F1}, first={firstBounds}, second={secondBounds}");
+            var auditStateRoot = (FrameworkElement)Field<UserControl>(page, "AuditPanel").Content;
+            foreach (var stateGroup in VisualStateManager.GetVisualStateGroups(auditStateRoot))
+            {
+                var sizeTriggers = stateGroup.States.SelectMany(state => state.StateTriggers).OfType<CommunityToolkit.WinUI.ControlSizeTrigger>().ToArray();
+                if (sizeTriggers.Any(sizeTrigger => ReferenceEquals(sizeTrigger.TargetElement, overview) || sizeTrigger.MinWidth == 620 || sizeTrigger.MaxWidth == 620))
+                {
+                    Log($"CATEGORY STATE currentIndex={stateGroup.States.IndexOf(stateGroup.CurrentState)}, states={stateGroup.States.Count}, triggers=" + string.Join("; ", sizeTriggers.Select(sizeTrigger => $"target={sizeTrigger.TargetElement?.Name ?? "null"}, width={sizeTrigger.TargetElement?.ActualWidth:F1}, min={sizeTrigger.MinWidth}, max={sizeTrigger.MaxWidth}, active={sizeTrigger.IsActive}, canTrigger={sizeTrigger.CanTrigger}")));
+                }
+            }
+
+            RequireResponsiveStates(page, "AuditPanel", 7, $"overview/{theme}/{width}");
             Require(first.ActualWidth > 200 && firstBounds.Right <= cards.ActualWidth + 1 && secondBounds.Right <= cards.ActualWidth + 1,
                 "Category cards must fit the content width in " + theme + "/" + width);
             Require(overview.ActualWidth >= 620 ? Math.Abs(firstBounds.Top - secondBounds.Top) < 1 && secondBounds.Left > firstBounds.Left
@@ -1891,11 +1936,11 @@ internal static class AiHubUxSmoke
             results.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0 });
             await NextRendering();
             await NextRendering();
-            var findings = (Border)page.FindName("AuditFindingsCard");
+            var findings = Field<Border>(page, "AuditFindingsCard");
             var analysis = (Border)page.FindName("AuditSummaryCard");
-            Require(findings.Visibility == Visibility.Collapsed && HeaderInside(HeaderBounds(analysis, results), results),
+            Require((findings == null || findings.Visibility == Visibility.Collapsed) && HeaderInside(HeaderBounds(analysis, results), results),
                 "Overview must hide the findings list while keeping the AI summary readable.");
-            Require(IsDescendantOf(findings, dashboard) && dashboard.Padding == new Thickness(0) && dashboard.BorderThickness == new Thickness(0) &&
+            Require((findings == null || IsDescendantOf(findings, dashboard)) && dashboard.Padding == new Thickness(0) && dashboard.BorderThickness == new Thickness(0) &&
                 BrushColor(dashboard.Background).A == 0 && BrushColor(analysis.Background).A > 0,
                 "The results workspace must use the native reading layer; AI analysis retains its own surface.");
             await Capture(page, "aihub-unified-results-" + theme + "-" + width + ".png");
@@ -1904,7 +1949,9 @@ internal static class AiHubUxSmoke
         var trigger = (Button)cards.GetOrCreateElement(0);
         ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(trigger).GetPattern(PatternInterface.Invoke)).Invoke();
         await WaitUntil(() => vm.ShowAuditFindings);
-        await NextRendering();
+        var openedFindings = await WaitForVisiblePagePart<Border>(page, "AuditFindingsCard");
+        Require(IsDescendantOf(openedFindings, (Border)page.FindName("AuditDashboard")),
+            "The first findings visit must realize its controls inside the audit dashboard.");
         Require(vm.FilteredIssues.Count == fixture.Findings.Count(issue => issue.Category == vm.AuditCategories[0].Category) &&
             !((SplitView)page.FindName("AiHubDetailsHost")).IsPaneOpen && overview.Visibility == Visibility.Collapsed,
             "A category card must open every issue in that category without also showing Overview or details.");
@@ -1927,12 +1974,11 @@ internal static class AiHubUxSmoke
         vm.ResetFindingFilters();
         await NextRendering();
         var overview = (Border)page.FindName("AuditPeriodOverview");
-        var findings = (Border)page.FindName("AuditFindingsCard");
         var cards = (ItemsRepeater)page.FindName("AuditCategoryCards");
         var categoryIndex = vm.AuditCategories.ToList().FindIndex(category => category.Category == "Application");
         var categoryButton = (Button)cards.GetOrCreateElement(categoryIndex);
         ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(categoryButton).GetPattern(PatternInterface.Invoke)).Invoke();
-        await NextRendering();
+        var findings = await WaitForVisiblePagePart<Border>(page, "AuditFindingsCard");
         Require(vm.ShowAuditFindings && overview.Visibility == Visibility.Collapsed && findings.Visibility == Visibility.Visible && vm.OverviewFindings.Count == 3,
             "Category navigation must replace Overview with all category matches, including low-risk issues.");
         vm.SetSourceFilter("System");
@@ -2053,16 +2099,17 @@ internal static class AiHubUxSmoke
         vm.ResetFindingFilters();
         await NextRendering();
         var host = (SplitView)page.FindName("AiHubDetailsHost");
-        var pane = (FindingDetailsPane)page.FindName("AiHubFindingDetails");
+        var trigger = (Control)page.FindName("AiHubSections");
+        var priority = vm.OverviewFindings[0];
+        Invoke(page, "OpenFinding", priority, trigger);
+        var pane = await WaitForVisiblePagePart<FindingDetailsPane>(page, "AiHubFindingDetails");
         var title = (TextBlock)pane.FindName("FindingTitleText");
         var previous = (Button)pane.FindName("PreviousButton");
         var next = (Button)pane.FindName("NextButton");
-        var trigger = (Control)page.FindName("AiHubSections");
         var detailScroll = (ScrollViewer)pane.FindName("DetailsScroll");
         var detailButtons = new[] { "CloseDetailsButton", "PreviousButton", "NextButton", "CopyButton", "AnalyzeButton" }
             .Select(name => (Button)pane.FindName(name)).ToArray();
-        var priority = vm.OverviewFindings[0];
-        await WaitForPaneLayout(true, "initial-open", () => Invoke(page, "OpenFinding", priority, trigger));
+        await WaitForPaneLayout(true, "initial-open", () => { });
         Require(host.IsPaneOpen && title.Text == priority.DisplayTitle && !previous.IsEnabled && next.IsEnabled &&
             ((TextBlock)pane.FindName("RangeText")).Text == originalRange &&
             ((TextBlock)pane.FindName("EvidenceText")).Text.Contains(priority.EventRef, StringComparison.Ordinal),
@@ -2589,10 +2636,10 @@ internal static class AiHubUxSmoke
     private static async Task CheckScanButtonBoundState(AIHubPage page, string context)
     {
         page.ViewModel.ActiveTabIndex = 0;
+        await WaitForVisiblePagePart<FrameworkElement>(page, "AuditPanel");
+        var scan = await WaitForVisiblePagePart<SplitButton>(page, "AuditScanButton");
         await NextRendering();
         await NextRendering();
-        page.UpdateLayout();
-        var scan = (SplitButton)page.FindName("AuditScanButton");
         var primary = Descendants(scan).OfType<Button>().Single(button => button.Name == "PrimaryButton");
         var secondary = Descendants(scan).OfType<Button>().Single(button => button.Name == "SecondaryButton");
         var primaryGrid = Descendants(scan).OfType<Grid>().Single(grid => grid.Name == "PrimaryBackgroundGrid");
@@ -2852,6 +2899,10 @@ internal static class AiHubUxSmoke
                 await NextRendering();
                 page.UpdateLayout();
                 await CheckEnableCardAndHealthLayout(page, $"{theme}/{width}/tab{tab}");
+                if (tab is 0 or 1)
+                {
+                    RequireResponsiveStates(page, tab == 0 ? "AuditPanel" : "OptimizationPanel", tab == 0 ? 7 : 3, $"{theme}/{width}/tab{tab}");
+                }
                 Require(scroll.ExtentWidth <= scroll.ViewportWidth + 2, $"Horizontal overflow at {theme}/{width}/tab{tab}.");
                 var expected = contentBounds[width];
                 var content = (FrameworkElement)page.FindName("AiHubTabContent");
@@ -3090,12 +3141,30 @@ internal static class AiHubUxSmoke
         var vm = page.ViewModel;
         var scroll = (ScrollViewer)page.FindName("AiHubContentScroll");
         var inventoryExpander = (Expander)page.FindName("InventoryExpander");
-        inventoryExpander.IsExpanded = true;
-        await NextRendering();
-        await NextRendering();
-        var panel = (FrameworkElement)page.FindName("InventoryPanel");
+        var expansionLayout = new TaskCompletionSource<bool>();
+        EventHandler<object> layoutChanged = (_, _) => expansionLayout.TrySetResult(true);
+        inventoryExpander.LayoutUpdated += layoutChanged;
+        try
+        {
+            // Retained content stays IsLoaded/Visible while the Expander hides it,
+            // and keeps its old width across a resize. Observe a layout pass caused
+            // by expanding before testing the new disclosure bounds.
+            inventoryExpander.IsExpanded = true;
+            await expansionLayout.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await NextRendering();
+        }
+        finally
+        {
+            inventoryExpander.LayoutUpdated -= layoutChanged;
+        }
+
+        var panel = await WaitForVisiblePagePart<FrameworkElement>(page, "InventoryPanel");
+        RequireResponsiveStates(page, "InventoryPanel", 3, $"inventory/{theme}/{width}");
         var list = (ListView)page.FindName("InventoryScopeList");
         var content = (FrameworkElement)page.FindName("AiHubTabContent");
+        var inventoryRoot = (Grid)((UserControl)panel).Content;
+        var inventoryBody = inventoryRoot.Children.OfType<StackPanel>().Single();
+        Log($"INVENTORY LAYOUT {theme}/{width}: window={App.GetSettingsWindow().AppWindow.Size.Width}, content={content.ActualWidth:F1}, expander={inventoryExpander.ActualWidth:F1}, host={panel.ActualWidth:F1}, root={inventoryRoot.ActualWidth:F1}, body={inventoryBody.ActualWidth:F1}, padding={inventoryBody.Padding}, list={list.ActualWidth:F1}");
         Require(panel.Visibility == Visibility.Visible && Math.Abs(inventoryExpander.ActualWidth - content.ActualWidth) < 2 &&
             panel.ActualWidth > content.ActualWidth - 64 && panel.ActualWidth <= content.ActualWidth,
             "Expanded inventory must fit the full-width disclosure with its normal content padding.");
@@ -3155,6 +3224,25 @@ internal static class AiHubUxSmoke
     {
         var clock = Stopwatch.StartNew();
         while (!condition()) { if (clock.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException("UI condition did not settle."); await Task.Delay(25); }
+    }
+    private static async Task<T> WaitForVisiblePagePart<T>(AIHubPage page, string name) where T : FrameworkElement
+    {
+        // FindName realizes x:Load=False controls and can mask a missing product
+        // activation. Observe the generated field until normal UI work shows it.
+        await WaitUntil(() => Field<T>(page, name) is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 });
+        return Field<T>(page, name);
+    }
+    private static void RequireResponsiveStates(AIHubPage page, string hostName, int expectedGroups, string context)
+    {
+        var root = (FrameworkElement)Field<UserControl>(page, hostName).Content;
+        var groups = VisualStateManager.GetVisualStateGroups(root);
+        Require(groups.Count == expectedGroups, $"{context}: {hostName} must retain all responsive groups on its control root.");
+        foreach (var group in groups)
+        {
+            Require(group.CurrentState != null, $"{context}: every {hostName} responsive group must select a state.");
+            Require(group.States.SelectMany(state => state.StateTriggers).OfType<CommunityToolkit.WinUI.ControlSizeTrigger>()
+                .All(sizeTrigger => sizeTrigger.TargetElement != null), $"{context}: {hostName} size triggers must resolve their target controls.");
+        }
     }
     private static async Task Navigate(Type type)
     {

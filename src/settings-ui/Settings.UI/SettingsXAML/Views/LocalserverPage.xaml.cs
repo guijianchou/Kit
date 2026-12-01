@@ -9,6 +9,7 @@ using Kit.Settings.UI.Helpers;
 using Kit.Settings.UI.Library;
 using Kit.Settings.UI.ViewModels;
 using ManagedCommon;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
@@ -21,6 +22,7 @@ namespace Kit.Settings.UI.Views
         private readonly MainWindow _settingsWindow;
         private bool _confirmationOpen;
         private ElementTheme? _lastAppliedTheme;
+        private bool _logScrollQueued;
 
         public LocalserverViewModel ViewModel { get; }
 
@@ -46,6 +48,7 @@ namespace Kit.Settings.UI.Views
             _settingsWindow.KeepAliveForBackgroundWork = () => ViewModel.HasActiveServices;
             _settingsWindow.Closed += OnSettingsWindowClosed;
             _settingsWindow.Activated += OnSettingsWindowActivated;
+            _settingsWindow.AppWindow.Changed += OnSettingsWindowChanged;
             Loaded += OnLocalserverLoaded;
             Unloaded += OnLocalserverUnloaded;
         }
@@ -61,7 +64,7 @@ namespace Kit.Settings.UI.Views
             ActualThemeChanged += OnLocalserverActualThemeChanged;
             ViewModel.RefreshEnabledState();
             ApplyCurrentTheme();
-            ViewModel.SetPageActive(true);
+            UpdatePageActivity();
         }
 
         private void OnLocalserverUnloaded(object sender, RoutedEventArgs e)
@@ -110,6 +113,7 @@ namespace Kit.Settings.UI.Views
 
             _settingsWindow.Closed -= OnSettingsWindowClosed;
             _settingsWindow.Activated -= OnSettingsWindowActivated;
+            _settingsWindow.AppWindow.Changed -= OnSettingsWindowChanged;
             ActualThemeChanged -= OnLocalserverActualThemeChanged;
             if (_settingsWindow.FlushPendingSettingsAsync == ViewModel.FlushPendingSaveAsync)
             {
@@ -123,15 +127,21 @@ namespace Kit.Settings.UI.Views
 
         private void OnSettingsWindowActivated(object sender, WindowActivatedEventArgs args)
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated && IsLoaded)
-            {
-                ViewModel.SetPageActive(true);
-            }
+            UpdatePageActivity();
+        }
+
+        private void OnSettingsWindowChanged(AppWindow sender, AppWindowChangedEventArgs args) => UpdatePageActivity();
+
+        private void UpdatePageActivity()
+        {
+            bool visible = _settingsWindow.AppWindow.IsVisible &&
+                _settingsWindow.AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+            ViewModel.SetPageActive(IsLoaded && visible);
         }
 
         public void Refresh()
         {
-            _ = ViewModel.RefreshTelemetryAsync();
+            _ = ViewModel.RefreshAsync();
         }
 
         public void RefreshEnabledState()
@@ -149,13 +159,23 @@ namespace Kit.Settings.UI.Views
 
         private void OnLogScrollRequested()
         {
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            if (_logScrollQueued)
             {
-                if (LogListView != null && ViewModel.IsLogFollowEnabled && ViewModel.LogLines.Count > 0)
+                return;
+            }
+
+            _logScrollQueued = true;
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _logScrollQueued = false;
+                if (IsLoaded && _settingsWindow.AppWindow.IsVisible && LogListView != null && ViewModel.IsLogFollowEnabled && ViewModel.LogLines.Count > 0)
                 {
                     LogListView.ScrollIntoView(ViewModel.LogLines[^1]);
                 }
-            });
+            }))
+            {
+                _logScrollQueued = false;
+            }
         }
 
         private void ToggleConfigExpanded_Click(object sender, RoutedEventArgs e)
@@ -270,7 +290,7 @@ namespace Kit.Settings.UI.Views
 
         private void RefreshTelemetry_Click(object sender, RoutedEventArgs e)
         {
-            _ = ViewModel.RefreshTelemetryAsync();
+            _ = ViewModel.RefreshAsync();
         }
 
         private void AddLine_Click(object sender, RoutedEventArgs e)

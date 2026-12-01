@@ -444,6 +444,11 @@ internal sealed partial class WingetServiceRuntime
 
                 lock (_gate)
                 {
+                    if (!result.Succeeded)
+                    {
+                        _availabilityDetectedUtc = null;
+                    }
+
                     result = result with { Output = BoundOutput(result.Output ?? _status.Output) };
                     _status = _status with { Output = result.Output };
                 }
@@ -488,6 +493,7 @@ internal sealed partial class WingetServiceRuntime
         }
         catch (Exception exception)
         {
+            InvalidateAvailability();
             Logger.LogError("[Winget] Queue stopped before another package could start.", exception);
             lock (_gate)
             {
@@ -575,6 +581,7 @@ internal sealed partial class WingetServiceRuntime
         }
         catch (Exception exception)
         {
+            InvalidateAvailability();
             lock (_gate)
             {
                 _state = _state with { PendingInstall = pending };

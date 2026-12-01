@@ -30,9 +30,15 @@ internal static class DashboardPageSmoke
 {
     [DllImport("Microsoft.WindowsAppRuntime.dll", ExactSpelling = true)]
     private static extern int WindowsAppRuntime_EnsureIsLoaded();
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr window);
     private static readonly string Output = Environment.GetEnvironmentVariable("KIT_DASHBOARD_TEST_OUTPUT");
+    private static readonly bool LifecycleOnly = Environment.GetEnvironmentVariable("KIT_DASHBOARD_LIFECYCLE_ONLY") == "1";
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
     private const string WrappedCapacity = "6,400,000.0 / 18,630,000.0 GB";
+    private static bool shutdownVerified;
+    private static IntPtr shutdownHandle;
 
     [STAThread]
     private static void Main()
@@ -40,20 +46,47 @@ internal static class DashboardPageSmoke
         Environment.SetEnvironmentVariable("MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY", AppContext.BaseDirectory);
         WindowsAppRuntime_EnsureIsLoaded();
         WinRT.ComWrappersSupport.InitializeComWrappers();
-        File.WriteAllText(Path.Combine(Output, "page-smoke.log"), "Real WinUI; live read-only initial snapshot; synthetic display captures.\n");
+        File.WriteAllText(Path.Combine(Output, "page-smoke.log"), LifecycleOnly
+            ? "Real WinUI lifecycle only; Home sampling disposed before Loaded; no product probing or layout assertions.\n"
+            : "Real WinUI; live read-only initial snapshot; synthetic display captures.\n");
         File.AppendAllText(Path.Combine(Output, "page-smoke.log"), $"Runtime: {AppContext.BaseDirectory}; working directory: {Environment.CurrentDirectory}\n");
         Application.Start(_ =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             var app = new App();
+            if (LifecycleOnly)
+            {
+                app.StartupPage = typeof(GeneralPage);
+            }
             DispatcherQueue.GetForCurrentThread().TryEnqueue(async () =>
             {
                 try
                 {
                     await Task.Delay(1200);
-                    await Run();
-                    File.AppendAllText(Path.Combine(Output, "page-smoke.log"), "PASS\n");
-                    Environment.Exit(0);
+                    if (LifecycleOnly)
+                    {
+                        void IsolateDashboard(object sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs args)
+                        {
+                            if (args.Content is DashboardPage dashboard) dashboard.ViewModel.Dispose();
+                        }
+
+                        NavigationService.Frame.Navigated += IsolateDashboard;
+                        try { Require(NavigationService.Navigate(typeof(DashboardPage)), "Lifecycle fixture navigates to Home."); }
+                        finally { NavigationService.Frame.Navigated -= IsolateDashboard; }
+                        var page = (DashboardPage)NavigationService.Frame.Content;
+                        await WaitUntil(() => page.IsLoaded);
+                        Require((bool)typeof(DashboardViewModel).GetField("isDisposed", PrivateInstance).GetValue(page.ViewModel),
+                            "Lifecycle fixture disables Home before Loaded can activate probes.");
+                        VerifyBackdrop(App.GetSettingsWindow());
+                        Set(page.ViewModel, "SystemDetails", new[] { new DashboardDetail("Lifecycle", "Retained fixture") });
+                        await VerifyTrayResidency(page, App.GetSettingsWindow());
+                    }
+                    else
+                    {
+                        await Run();
+                    }
+
+                    await VerifyShutdown(App.GetSettingsWindow());
                 }
                 catch (Exception ex)
                 {
@@ -62,6 +95,16 @@ internal static class DashboardPageSmoke
                 }
             });
         });
+        // The final production CloseForShutdown exits the XAML loop. Verify native
+        // destruction here; Environment.Exit before this point would hide a fake
+        // hide-to-tray shutdown or an App reference that was never released.
+        if (!shutdownVerified || IsWindow(shutdownHandle))
+        {
+            File.AppendAllText(Path.Combine(Output, "page-smoke.log"), "FAIL shutdown did not complete real window destruction.\n");
+            Environment.Exit(1);
+        }
+
+        File.AppendAllText(Path.Combine(Output, "page-smoke.log"), "SHUTDOWN native HWND destroyed and XAML loop exited.\nPASS\n");
     }
 
     private static async Task Run()
@@ -69,7 +112,7 @@ internal static class DashboardPageSmoke
         var page = (DashboardPage)NavigationService.Frame.Content;
         var vm = page.ViewModel;
         var window = App.GetSettingsWindow();
-        Require(window.SystemBackdrop is MicaBackdrop, "The shell uses the native Mica backdrop.");
+        VerifyBackdrop(window);
         bool chinese = System.Globalization.CultureInfo.CurrentUICulture.Name == "zh-CN";
         Require(page.FindName("RefreshOverviewButton") == null, "Network egress refreshes automatically without a manual refresh button.");
         Require(page.FindName("SystemStatusText") == null && page.FindName("OverviewStatusText") == null, "Collection timestamps and refresh frequency are not displayed.");
@@ -112,7 +155,7 @@ internal static class DashboardPageSmoke
         var cachedSystemDetails = vm.SystemDetails;
         var cachedGraphicsCards = vm.GraphicsCards;
         var cachedStorageDetails = vm.StorageDetails;
-        var cachedEgress = vm.DirectEgress;
+        var cachedEgress = ObservationTasks(vm);
         NavigationService.Navigate(typeof(GeneralPage));
         await Task.Delay(250);
         Require(!Timer(vm).IsRunning, "Leaving Home stops its network timer.");
@@ -134,7 +177,8 @@ internal static class DashboardPageSmoke
         Require(ReferenceEquals(cachedViewModel, vm), "Returning Home reuses its view model and cached telemetry.");
         Require(UpdateSubscribed(vm), "Returning Home subscribes for current update state again.");
         Require(ReferenceEquals(cachedGraphicsCards, vm.GraphicsCards) && ReferenceEquals(cachedStorageDetails, vm.StorageDetails), "Returning Home immediately reuses fresh GPU and storage cards.");
-        Require(ReferenceEquals(cachedEgress, vm.DirectEgress), "Returning Home within ten seconds does not restart egress probes.");
+        Require(cachedEgress.Zip(ObservationTasks(vm)).All(pair => ReferenceEquals(pair.First, pair.Second)),
+            "Returning Home within ten seconds reuses the direct/proxy observation tasks even if presentation cards are republished.");
         await WaitUntil(() => vm.CanRefreshOverview && vm.CanRefreshSystem);
         Require(vm.SystemDetails.Count == 7, "Returning Home refreshes after the previous page unloaded.");
         if (Environment.GetEnvironmentVariable("KIT_DASHBOARD_LAYOUT_ONLY") != "1")
@@ -151,6 +195,7 @@ internal static class DashboardPageSmoke
         // Keep synthetic screenshots isolated from real probes, including resize events.
         typeof(DashboardPage).GetMethod("UnsubscribeWindow", PrivateInstance).Invoke(page, null);
         vm.Dispose();
+        await VerifyTrayResidency(page, window);
         VerifyUpdateNotices(page, chinese);
         var now = DateTimeOffset.Now;
         var direct = new IdentityResult(new("192.0.2.16", "CN", "", Region: "江苏省", City: "南京市"), ProbeError.None, now, "Direct");
@@ -797,12 +842,15 @@ internal static class DashboardPageSmoke
     {
         var flushProperty = typeof(MainWindow).GetProperty("FlushPendingSettingsAsync", PrivateInstance);
         var keepAliveProperty = typeof(MainWindow).GetProperty("KeepAliveForBackgroundWork", PrivateInstance);
+        var retainProperty = typeof(MainWindow).GetProperty("RetainForTray", PrivateInstance);
         var previousFlush = flushProperty.GetValue(window);
         var previousKeepAlive = keepAliveProperty.GetValue(window);
+        var previousRetain = retainProperty.GetValue(window);
         var previousSize = window.AppWindow.Size;
         try
         {
             // Exercise real Closed handlers while keeping this test window alive.
+            retainProperty.SetValue(window, false);
             keepAliveProperty.SetValue(window, (Func<bool>)(() => true));
             flushProperty.SetValue(window, (Func<Task<bool>>)(() => Task.FromResult(false)));
             window.Close();
@@ -815,11 +863,10 @@ internal static class DashboardPageSmoke
             await WaitUntil(() => !window.AppWindow.IsVisible && !Timer(vm).IsRunning);
             var original = vm.DirectEgress;
             var originalProxy = vm.ProxyEgress;
-            var refreshStamp = typeof(DashboardViewModel).GetField("lastOverviewRefresh", PrivateInstance);
-            long completedBeforeClose = (long)refreshStamp.GetValue(vm);
+            var completedBeforeClose = ObservationTasks(vm);
             await Task.Delay(10500);
             Require(ReferenceEquals(original, vm.DirectEgress) && ReferenceEquals(originalProxy, vm.ProxyEgress)
-                && (long)refreshStamp.GetValue(vm) == completedBeforeClose && !Timer(vm).IsRunning,
+                && completedBeforeClose.Zip(ObservationTasks(vm)).All(pair => ReferenceEquals(pair.First, pair.Second)) && !Timer(vm).IsRunning,
                 "Closing to background work keeps the hidden dashboard idle past a polling interval.");
 
             bool resumedProbeStarted = false;
@@ -846,12 +893,12 @@ internal static class DashboardPageSmoke
                 Timer(vm).Stop();
                 await WaitUntil(() => resumedProbeStarted && !ReferenceEquals(original, vm.DirectEgress)
                     && !ReferenceEquals(originalProxy, vm.ProxyEgress)
-                    && (long)refreshStamp.GetValue(vm) > completedBeforeClose
+                    && completedBeforeClose.Zip(ObservationTasks(vm)).All(pair => !ReferenceEquals(pair.First, pair.Second))
                     && vm.CanRefreshOverview && vm.CanRefreshSystem,
                     "The queued activation refresh finishes both egress probes while periodic network polling is stopped.");
                 Require(resumedProbeStarted && !ReferenceEquals(original, vm.DirectEgress)
                     && !ReferenceEquals(originalProxy, vm.ProxyEgress)
-                    && (long)refreshStamp.GetValue(vm) > completedBeforeClose,
+                    && completedBeforeClose.Zip(ObservationTasks(vm)).All(pair => !ReferenceEquals(pair.First, pair.Second)),
                     "Showing Home after a handled close completes a fresh direct and proxy observation before the periodic timer resumes.");
             }
             finally
@@ -885,8 +932,132 @@ internal static class DashboardPageSmoke
         {
             flushProperty.SetValue(window, previousFlush);
             keepAliveProperty.SetValue(window, previousKeepAlive);
+            retainProperty.SetValue(window, previousRetain);
             if (!window.AppWindow.IsVisible) window.AppWindow.Show();
             window.AppWindow.Resize(previousSize);
+        }
+    }
+
+    private static async Task VerifyTrayResidency(DashboardPage page, MainWindow window)
+    {
+        var flushProperty = typeof(MainWindow).GetProperty("FlushPendingSettingsAsync", PrivateInstance);
+        var keepAliveProperty = typeof(MainWindow).GetProperty("KeepAliveForBackgroundWork", PrivateInstance);
+        var retainProperty = typeof(MainWindow).GetProperty("RetainForTray", PrivateInstance);
+        var previousFlush = flushProperty.GetValue(window);
+        var previousKeepAlive = keepAliveProperty.GetValue(window);
+        var previousRetain = retainProperty.GetValue(window);
+        var shell = window.Content as ShellPage ?? Descendants(window.Content).OfType<ShellPage>().Single();
+        var vm = page.ViewModel;
+        var originalDetails = vm.SystemDetails;
+        var originalEgress = vm.DirectEgress;
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        int flushCalls = 0;
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            retainProperty.SetValue(window, true);
+            keepAliveProperty.SetValue(window, (Func<bool>)(() => false));
+            flushProperty.SetValue(window, (Func<Task<bool>>)(() => { flushCalls++; return gate.Task; }));
+            window.Close();
+            window.Close();
+            await Task.Delay(60);
+            Require(flushCalls == 1 && window.AppWindow.IsVisible && ReferenceEquals(App.GetSettingsWindow(), window),
+                "Resident close waits for one pending flush and coalesces repeated close requests.");
+            gate.TrySetResult(true);
+            await WaitUntil(() => !window.AppWindow.IsVisible && !(bool)typeof(MainWindow).GetField("_closePending", PrivateInstance).GetValue(window),
+                "Successful flush hides the resident window.");
+            Require(IsWindow(handle) && ReferenceEquals(App.GetSettingsWindow(), window)
+                && !(bool)typeof(ShellPage).GetField("_disposed", PrivateInstance).GetValue(shell),
+                "Tray residency keeps the same native window and Shell alive without a background task.");
+            Require(Timer(vm)?.IsRunning != true, "Resident hidden Home does not restart the disposed fixture sampler.");
+
+            App.OpenSettingsWindow(typeof(DashboardPage));
+            await WaitUntil(() => window.AppWindow.IsVisible && page.IsLoaded, "Runner-style activation restores the resident window.");
+            Require(ReferenceEquals(App.GetSettingsWindow(), window) && ReferenceEquals(NavigationService.Frame.Content, page)
+                && ReferenceEquals(page.ViewModel, vm) && WinRT.Interop.WindowNative.GetWindowHandle(window) == handle,
+                "Reopening retains the window, HWND, page and view-model instances.");
+            Require(ReferenceEquals(vm.SystemDetails, originalDetails) && ReferenceEquals(vm.DirectEgress, originalEgress),
+                "Reopening immediately retains Home's existing data objects.");
+
+            flushProperty.SetValue(window, (Func<Task<bool>>)(() => Task.FromResult(false)));
+            window.Close();
+            await Task.Delay(60);
+            Require(window.AppWindow.IsVisible && ReferenceEquals(App.GetSettingsWindow(), window), "Tray residency cannot bypass a failed settings flush.");
+            File.AppendAllText(Path.Combine(Output, "page-smoke.log"), "TRAY_RESIDENCY pending/failed flush, no background keepalive, hide/reopen same HWND/page/VM/data PASS.\n");
+        }
+        finally
+        {
+            gate.TrySetResult(false);
+            flushProperty.SetValue(window, previousFlush);
+            keepAliveProperty.SetValue(window, previousKeepAlive);
+            retainProperty.SetValue(window, previousRetain);
+            if (!window.AppWindow.IsVisible) App.OpenSettingsWindow(typeof(DashboardPage));
+        }
+    }
+
+    private static async Task VerifyShutdown(MainWindow window)
+    {
+        var shell = window.Content as ShellPage ?? Descendants(window.Content).OfType<ShellPage>().Single();
+        var flushProperty = typeof(MainWindow).GetProperty("FlushPendingSettingsAsync", PrivateInstance);
+        var keepAliveProperty = typeof(MainWindow).GetProperty("KeepAliveForBackgroundWork", PrivateInstance);
+        var retainProperty = typeof(MainWindow).GetProperty("RetainForTray", PrivateInstance);
+        var close = typeof(MainWindow).GetMethod("CloseForShutdown", PrivateInstance);
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int flushCalls = 0;
+        retainProperty.SetValue(window, true);
+        keepAliveProperty.SetValue(window, (Func<bool>)(() => true));
+        flushProperty.SetValue(window, (Func<Task<bool>>)(() => { flushCalls++; return gate.Task; }));
+        shutdownHandle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        window.Closed += (_, args) =>
+        {
+            // Registered after the production handler; its second approved Closed
+            // must have disposed the Shell and released App/appearance ownership.
+            if (args.Handled) return;
+            try
+            {
+                Require(App.GetSettingsWindow() == null && App.IPCMessageReceivedCallback == null,
+                    "Runner shutdown releases Settings ownership and incoming IPC callbacks.");
+                Require((bool)typeof(ShellPage).GetField("_disposed", PrivateInstance).GetValue(shell),
+                    "Runner shutdown disposes the retained Shell.");
+                Require(typeof(AppearanceService).GetField("window", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) == null,
+                    "Runner shutdown detaches appearance observers.");
+                Require(flushCalls == 1, "Runner shutdown waits for exactly one pending settings flush.");
+                shutdownVerified = true;
+                File.AppendAllText(Path.Combine(Output, "page-smoke.log"), "SHUTDOWN approved Closed released Shell/App/appearance despite tray retention and background keepalive.\n");
+            }
+            catch (Exception ex)
+            {
+                File.AppendAllText(Path.Combine(Output, "page-smoke.log"), "FAIL shutdown: " + ex + "\n");
+                Environment.Exit(1);
+            }
+        };
+        close.Invoke(window, null);
+        await Task.Delay(60);
+        Require(flushCalls == 1 && window.AppWindow.IsVisible && ReferenceEquals(App.GetSettingsWindow(), window)
+            && !(bool)typeof(ShellPage).GetField("_disposed", PrivateInstance).GetValue(shell),
+            "CloseForShutdown waits for the settings flush before disposing the resident window.");
+        gate.TrySetResult(true);
+        // Return to the message pump. The approved Close exits Application.Start;
+        // completion is asserted by the Closed handler and native handle check.
+    }
+
+    private static void VerifyBackdrop(MainWindow window)
+    {
+        bool mica = Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported();
+        bool acrylic = Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported();
+        Require(mica ? window.SystemBackdrop is MicaBackdrop
+            : acrylic ? window.SystemBackdrop is DesktopAcrylicBackdrop : window.SystemBackdrop == null,
+            "Shell uses Mica when supported, Desktop Acrylic fallback when available, otherwise no unsupported backdrop controller.");
+    }
+
+    private static object[] ObservationTasks(DashboardViewModel vm)
+    {
+        var observations = typeof(DashboardViewModel).GetField("networkObservations", PrivateInstance).GetValue(vm);
+        var gate = observations.GetType().GetField("gate", PrivateInstance).GetValue(observations);
+        lock (gate)
+        {
+            var entries = (Array)observations.GetType().GetField("entries", PrivateInstance).GetValue(observations);
+            return entries.Cast<object>().Select(entry => entry?.GetType().GetProperty("Task", PrivateInstance).GetValue(entry)).ToArray();
         }
     }
 
@@ -1047,8 +1218,12 @@ internal static class DashboardPageSmoke
                         description + " uses a native button with a 48px square click target.");
                     Require(icon.Width == 32 && icon.Height == 32 && Math.Abs(icon.ActualWidth - 32) < 1 && Math.Abs(icon.ActualHeight - 32) < 1,
                         description + " displays its native 32px module image.");
-                    Require(icon.Source is BitmapImage bitmap && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0
-                        && bitmap.UriSource == new Uri(ModuleHelper.GetModuleTypeFluentIconName(module)),
+                    object states = typeof(QuickAccessList).GetField("IconStates", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                    object[] lookup = { icon, null };
+                    bool hasState = (bool)states.GetType().GetMethod("TryGetValue").Invoke(states, lookup);
+                    Uri sourceUri = hasState ? lookup[1].GetType().GetProperty("Uri").GetValue(lookup[1]) as Uri : null;
+                    Require(icon.Source is WriteableBitmap bitmap && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0
+                        && sourceUri == new Uri(ModuleHelper.GetModuleTypeFluentIconName(module)),
                         description + " loads the correct module bitmap.");
                     Require(!Descendants(button).OfType<TextBlock>().Any(text => text.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(text.Text)),
                         description + " has no visible text label.");

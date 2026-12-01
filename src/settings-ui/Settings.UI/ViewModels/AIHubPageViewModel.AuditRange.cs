@@ -343,16 +343,12 @@ public sealed partial class AIHubPageViewModel
         _auditMergedSummary = string.Empty;
         AiAnalysisRanText = AiStatusText = string.Empty;
         _fluentAiReportPartial = false;
-        _aiReportFindings.Clear();
+        ReplaceAiReportFindings(() => []);
         HasAiReport = false;
         AiReportSummaryText = AiReportMetaText = string.Empty;
         _lastAuditAnalysisAttempt = view.Snapshot.AnalysisOutcome is "failed" or "cancelled" or "partial" ? view.Snapshot.AnalysisOutcome : string.Empty;
         _auditReportNeedsRefresh = false;
-        AllIssues.Clear();
-        foreach (var finding in view.Snapshot.Findings)
-        {
-            AllIssues.Add(finding);
-        }
+        _allIssues.ReplaceWith(view.Snapshot.Findings);
         HealthScore = view.Snapshot.HealthScore;
         HealthScoreGrade = HealthScore >= 80 ? "AIHub_HealthScoreGrade_Good".GetLocalizedOrFallback("Good")
             : HealthScore >= 60 ? "AIHub_HealthScoreGrade_Warning".GetLocalizedOrFallback("Warning")

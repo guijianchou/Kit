@@ -36,6 +36,7 @@ public sealed partial class AIHubPage
         }
 
         _detailsInitialized = true;
+        FindName(nameof(AiHubFindingDetails));
         AiHubFindingDetails.CloseRequested += OnDetailsCloseRequested;
         AiHubFindingDetails.PreviousRequested += OnDetailsPreviousRequested;
         AiHubFindingDetails.NextRequested += OnDetailsNextRequested;
@@ -95,6 +96,8 @@ public sealed partial class AIHubPage
             // Make the linked issue part of the list before opening its details.
             ViewModel.ResetFindingFilters();
         }
+
+        InitializeFluentDetails();
 
         if (trigger is Control || !AiHubDetailsHost.IsPaneOpen)
         {
@@ -254,7 +257,7 @@ public sealed partial class AIHubPage
 
     private void QueueDetailsRefresh()
     {
-        if (_detailsRefreshQueued || !AiHubDetailsHost.IsPaneOpen || _disposed)
+        if (_detailsRefreshQueued || !ViewModel.IsPresentationActive || !AiHubDetailsHost.IsPaneOpen || _disposed)
         {
             return;
         }
@@ -263,7 +266,7 @@ public sealed partial class AIHubPage
         if (!DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             _detailsRefreshQueued = false;
-            if (_disposed || !_currentPage || !AiHubDetailsHost.IsPaneOpen || _detailsFinding == null)
+            if (_disposed || !ViewModel.IsPresentationActive || !_currentPage || !AiHubDetailsHost.IsPaneOpen || _detailsFinding == null)
             {
                 return;
             }

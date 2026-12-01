@@ -4,9 +4,9 @@
 
 Kit is a Windows 11 utility collection based on [Microsoft PowerToys](https://github.com/microsoft/PowerToys). Synchronized with PowerToys upstream **v0.102.3101**, it reuses the Runner, native module contract and WinUI 3 Settings framework to bring together system utilities, local service management, network diagnostics and AI-assisted maintenance.
 
-Current source version: **3.8.1**, defined in [src/Version.props](src/Version.props). Kit uses separate configuration, window identity and backup paths to distinguish it from official PowerToys installations. Upstream automatic update and telemetry flows are excluded.
+Current source version: **3.8.2**, defined in [src/Version.props](src/Version.props). Kit uses separate configuration, window identity and backup paths to distinguish it from official PowerToys installations. Upstream automatic update and telemetry flows are excluded.
 
-**3.8.1** unifies the Update AI report action and makes Weekly report generate the latest seven-day Full report in one click, with a compact, wrapping environment summary and a score based on reviewed findings. It also refines WinGet's Mica surfaces and static unknown-progress feedback, moves Recent Codex calls above Session activity, and recovers rejected tray theme updates. See the [release notes](changelog.md).
+**3.8.2** focuses on opening Settings and switching pages. Settings retains visited pages when closed to the tray; Home reuses recent network observations and decoded Quick Access icons. AI Hub defers expensive initialization and retains visited tab content, while WinGet distinguishes detection from an unavailable version number and refreshes status promptly after returning. Hidden pages coalesce presentation updates while preserving running work and drafts. See the [release notes](changelog.md).
 
 [Overview](#1-overview) · [Framework](#2-framework) · [Plugins](#3-plugins) · [Build and Release](#4-build-and-release) · [Data and Logs](#5-data-and-logs) · [Development](#6-development-and-extension)
 

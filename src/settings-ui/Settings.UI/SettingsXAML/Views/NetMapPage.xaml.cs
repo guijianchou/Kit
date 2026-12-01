@@ -99,6 +99,7 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
         StopHeroPulse();
         StopMapAnimations();
         ViewModel.SetPageActive(false);
+        PauseMapPreparation();
         base.OnNavigatedFrom(e);
     }
 
@@ -113,14 +114,6 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
 
         ViewModel.RefreshEnabledState();
         UpdateVisibility();
-        if (!mapLoaded)
-        {
-            overviewGeometry = BuildMapGeometry(WorldMap.Countries.SelectMany(country => country.Rings), closed: true, null);
-            WorldOutline.Data = overviewGeometry;
-            WorldGraticule.Data = BuildGraticuleGeometry();
-            mapLoaded = true;
-        }
-
         UpdateHeroPulse();
         DrawPoints();
     }
@@ -134,6 +127,7 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
         StopHeroPulse();
         StopMapAnimations();
         ViewModel.SetPageActive(false);
+        PauseMapPreparation();
     }
 
     private void UnsubscribeWindow()
@@ -153,9 +147,15 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
         bool visible = settingsWindow.AppWindow.IsVisible &&
             !(settingsWindow.AppWindow.Presenter is OverlappedPresenter presenter && presenter.State == OverlappedPresenterState.Minimized);
         ViewModel.SetPageActive(isCurrentPage && IsLoaded && visible);
-        if (!settingsWindow.AppWindow.IsVisible)
+        if (isCurrentPage && IsLoaded && visible)
         {
-            ViewModel.IsDetectionOn = false;
+            EnsureMapPreparation();
+        }
+        else
+        {
+            PauseMapPreparation();
+            StopMapAnimations();
+            StopHeroPulse();
         }
     }
 
@@ -164,12 +164,11 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
         StopHeroPulse();
         StopMapAnimations();
         ViewModel.SetPageActive(false);
-        ViewModel.IsDetectionOn = false;
+        PauseMapPreparation();
         if (!args.Handled)
         {
-            UnsubscribeWindow();
-            ViewModel.MapChanged -= DrawPoints;
-            ViewModel.Dispose();
+            ViewModel.IsDetectionOn = false;
+            Dispose();
         }
     }
 
@@ -333,7 +332,7 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
 
     private void UpdateHeroPulse()
     {
-        bool shouldPulse = isCurrentPage && IsLoaded && ViewModel.IsDetectionOn;
+        bool shouldPulse = CanRenderMap && ViewModel.IsDetectionOn;
         if (shouldPulse == heroPulseRunning)
         {
             return;
@@ -373,31 +372,6 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
         activePulseRings.Clear();
     }
 
-    private static PathGeometry BuildGraticuleGeometry(int step = 30)
-    {
-        var geometry = new PathGeometry();
-        foreach (double offset in new[] { -960.0, 0.0, 960.0 })
-        {
-            for (int lat = -90 + step; lat < 90; lat += step)
-            {
-                double y = (90 - lat) * 480.0 / 180.0;
-                var fig = new PathFigure { StartPoint = new(offset, y), IsClosed = false, IsFilled = false };
-                fig.Segments.Add(new LineSegment { Point = new(offset + 960.0, y) });
-                geometry.Figures.Add(fig);
-            }
-
-            for (int lon = -180 + step; lon <= 180; lon += step)
-            {
-                double x = ((lon + 180) * 960.0 / 360.0) + offset;
-                var fig = new PathFigure { StartPoint = new(x, 0), IsClosed = false, IsFilled = false };
-                fig.Segments.Add(new LineSegment { Point = new(x, 480.0) });
-                geometry.Figures.Add(fig);
-            }
-        }
-
-        return geometry;
-    }
-
     private Brush ResolvePageBrush(string resourceKey)
     {
         bool highContrast = false;
@@ -428,12 +402,12 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
     private void DrawPoints()
     {
         UpdateHeroPulse();
-        if (!isCurrentPage || !IsLoaded || MapPoints == null || MapDescription == null || MapView.ActualWidth <= 0 || MapView.ActualHeight <= 0)
+        if (!CanRenderMap || !mapLoaded || MapPoints == null || MapDescription == null || MapView.ActualWidth <= 0 || MapView.ActualHeight <= 0)
         {
             return;
         }
 
-        var snapshot = ViewModel.Snapshot;
+        var snapshot = ViewModel.PresentedSnapshot;
         if (mapGeneration != snapshot.Generation)
         {
             mapGeneration = snapshot.Generation;
@@ -772,6 +746,4 @@ public sealed partial class NetMapPage : NavigablePage, IRefreshablePage, ILiveL
         var point = mapViewport.Position(coordinate);
         return new(point.X, point.Y);
     }
-
-    private static Point Project(MapCoordinate coordinate) => new((coordinate.Longitude + 180) * 960 / 360, (90 - coordinate.Latitude) * 480 / 180);
 }

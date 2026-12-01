@@ -3860,6 +3860,9 @@
     <value>WinGet is ready</value>
   </data>
   <data name="Winget_VersionUnknown" xml:space="preserve">
+    <value>WinGet version is unknown</value>
+  </data>
+  <data name="Winget_DetectionPending" xml:space="preserve">
     <value>Waiting for WinGet detection</value>
   </data>
   <data name="Winget_UpdateCount" xml:space="preserve">

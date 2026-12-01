@@ -214,7 +214,7 @@ internal static class UDPtestRenderingChecks
 
             // A return without new measurements must retain every existing object and
             // draft. This distinguishes animation replay from a real catalog reload.
-            Require(NavigationService.Navigate(typeof(DashboardPage)), "Could not leave UDPtest.");
+            Require(NavigationService.Navigate(typeof(GeneralPage)), "Could not leave UDPtest.");
             await WaitForLoaded((FrameworkElement)NavigationService.Frame.Content);
             Require(NavigationService.Navigate(typeof(UDPtestPage)), "Could not return to UDPtest.");
             await WaitForLoaded(page);
@@ -224,7 +224,7 @@ internal static class UDPtestRenderingChecks
             Require(rowNotifications == 0 && enabledNotifications == 0 && tcpLine.RecentBars.Count == 1 && udpLine.RecentBars.Count == 1,
                 $"An unchanged cached return republished rows or reset measurement history: row notifications={rowNotifications} [{string.Join(", ", changedRowProperties)}], enabled={enabledNotifications}, TCP history={tcpLine.RecentBars.Count}, UDP history={udpLine.RecentBars.Count}.");
 
-            Require(NavigationService.Navigate(typeof(DashboardPage)), "Could not leave UDPtest for background snapshots.");
+            Require(NavigationService.Navigate(typeof(GeneralPage)), "Could not leave UDPtest for background snapshots.");
             await WaitForLoaded((FrameworkElement)NavigationService.Frame.Content);
             Commit(viewModel, Snapshot(tcpLine.Id, DateTimeOffset.UtcNow, 80));
             Commit(viewModel, Snapshot(udpLine.Id, DateTimeOffset.UtcNow, 40));
@@ -273,7 +273,7 @@ internal static class UDPtestRenderingChecks
                 CheckThemeBrushes();
                 CheckRetainedRows();
 
-                Require(NavigationService.Navigate(typeof(DashboardPage)), "Could not leave UDPtest for a theme change.");
+                Require(NavigationService.Navigate(typeof(GeneralPage)), "Could not leave UDPtest for a theme change.");
                 await WaitForLoaded((FrameworkElement)NavigationService.Frame.Content);
                 rowNotifications = 0;
                 changedRowProperties.Clear();

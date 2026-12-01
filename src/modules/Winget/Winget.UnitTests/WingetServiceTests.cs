@@ -800,6 +800,183 @@ public sealed class WingetServiceTests
         Assert.AreEqual(0, new WingetStateStore(_directory).Load().History.Count);
     }
 
+    [TestMethod]
+    public async Task ReadinessStartsWithARealProbeAndStatusReadsReuseItsInFlightResult()
+    {
+        DisableScheduledChecks();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WingetAvailability>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new FakeClient
+        {
+            DetectionOperation = token =>
+            {
+                entered.TrySetResult();
+                return release.Task.WaitAsync(token);
+            },
+        };
+        await using var runtime = new WingetServiceRuntime(client, _directory, new FakeNotifier());
+        Assert.IsNull(runtime.GetStatus().Availability, "Readiness cannot be inferred from persisted packages.");
+        runtime.StartDetection();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        for (int visit = 0; visit < 4; visit++)
+        {
+            runtime.StartDetection();
+            var reply = await runtime.HandleRequestAsync(new() { Command = "get-status" }, CancellationToken.None);
+            var status = JsonSerializer.Deserialize(reply.DataJson!, WingetServiceJsonContext.Default.WingetServiceStatus)!;
+            Assert.IsTrue(status.IsBusy);
+            Assert.AreEqual("Detecting", status.Phase);
+            Assert.IsNull(status.Availability);
+        }
+
+        Assert.AreEqual(1, client.DetectionCalls);
+        release.SetResult(new(true, "first", null, null));
+        await WaitIdleAsync(runtime);
+        for (int visit = 0; visit < 4; visit++)
+        {
+            var reply = await runtime.HandleRequestAsync(new() { Command = "get-status" }, CancellationToken.None);
+            var status = JsonSerializer.Deserialize(reply.DataJson!, WingetServiceJsonContext.Default.WingetServiceStatus)!;
+            Assert.IsTrue(status.Availability!.IsAvailable);
+            Assert.AreEqual("first", status.Availability.Version);
+        }
+
+        Assert.AreEqual(1, client.DetectionCalls, "Returning pages only read the service-owned snapshot.");
+        Assert.AreEqual(0, client.CheckCalls);
+    }
+
+    [TestMethod]
+    public async Task RecentReadinessSkipsRepeatedDetectionButEveryManualRefreshStillScans()
+    {
+        DisableScheduledChecks();
+        var client = new FakeClient();
+        await using var runtime = new WingetServiceRuntime(client, _directory, new FakeNotifier());
+        runtime.StartDetection();
+        await WaitIdleAsync(runtime);
+        for (int refresh = 0; refresh < 3; refresh++)
+        {
+            Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+            await WaitIdleAsync(runtime);
+            Assert.IsTrue(runtime.GetStatus().LastResult!.Succeeded);
+        }
+
+        Assert.AreEqual(1, client.DetectionCalls);
+        Assert.AreEqual(3, client.CheckCalls, "Caching readiness must never satisfy a package refresh.");
+    }
+
+    [TestMethod]
+    public async Task ReadinessExpiresAndRefreshesVersionAndRejectsClockRollback()
+    {
+        DisableScheduledChecks();
+        var now = DateTimeOffset.UtcNow;
+        int version = 0;
+        var client = new FakeClient { DetectionOperation = _ => Task.FromResult(new WingetAvailability(true, (++version).ToString(), null, null)) };
+        await using var runtime = new WingetServiceRuntime(client, _directory, new FakeNotifier(), () => now);
+        runtime.StartDetection();
+        await WaitIdleAsync(runtime);
+        now += WingetServiceRuntime.AvailabilityLifetime;
+        Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.AreEqual("2", runtime.GetStatus().Availability!.Version);
+        now -= TimeSpan.FromMinutes(1);
+        Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.AreEqual("3", runtime.GetStatus().Availability!.Version);
+        Assert.AreEqual(3, client.DetectionCalls);
+        Assert.AreEqual(2, client.CheckCalls);
+    }
+
+    [TestMethod]
+    public async Task FailedOperationsInvalidateReadinessBeforeRetry()
+    {
+        DisableScheduledChecks();
+        var client = new FakeClient { FailChecks = true };
+        await using var runtime = new WingetServiceRuntime(client, _directory, new FakeNotifier());
+        runtime.StartDetection();
+        await WaitIdleAsync(runtime);
+        Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.IsFalse(runtime.GetStatus().LastResult!.Succeeded);
+        Assert.AreEqual(1, client.DetectionCalls);
+        client.FailChecks = false;
+        Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.AreEqual(2, client.DetectionCalls);
+        Assert.AreEqual(2, client.CheckCalls);
+        Assert.IsTrue(runtime.GetStatus().LastResult!.Succeeded);
+    }
+
+    [TestMethod]
+    public async Task UnavailableReadinessIsNotCachedAndManualRefreshCanRecover()
+    {
+        DisableScheduledChecks();
+        bool available = false;
+        var client = new FakeClient { DetectionOperation = _ => Task.FromResult(new WingetAvailability(available, null, null, available ? null : "Fixture unavailable")) };
+        await using var runtime = new WingetServiceRuntime(client, _directory, new FakeNotifier());
+        runtime.StartDetection();
+        await WaitIdleAsync(runtime);
+        Assert.IsFalse(runtime.GetStatus().Availability!.IsAvailable);
+        Assert.IsFalse(runtime.GetStatus().LastResult!.Succeeded);
+        Assert.AreEqual(0, client.CheckCalls);
+        available = true;
+        Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.AreEqual(2, client.DetectionCalls);
+        Assert.AreEqual(1, client.CheckCalls);
+        Assert.IsTrue(runtime.GetStatus().Availability!.IsAvailable);
+        Assert.IsNull(runtime.GetStatus().Availability!.Version, "COM readiness does not require a CLI version string.");
+        Assert.IsTrue(runtime.GetStatus().LastResult!.Succeeded);
+    }
+
+    [TestMethod]
+    public async Task CancelledDetectionIsNotCachedAndCanRecover()
+    {
+        DisableScheduledChecks();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new FakeClient
+        {
+            DetectionOperation = async token =>
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException("Cancelled fixture must not publish readiness.");
+            },
+        };
+        await using var runtime = new WingetServiceRuntime(client, _directory, new FakeNotifier());
+        runtime.StartDetection();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var cancel = ParseAck(await runtime.HandleRequestAsync(Envelope("cancel", new() { OperationId = runtime.GetStatus().OperationId }), CancellationToken.None));
+        Assert.IsTrue(cancel.Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.IsNull(runtime.GetStatus().Availability);
+        client.DetectionOperation = null;
+        Assert.IsTrue(ParseAck(await runtime.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+        await WaitIdleAsync(runtime);
+        Assert.AreEqual(2, client.DetectionCalls);
+        Assert.IsTrue(runtime.GetStatus().Availability!.IsAvailable);
+    }
+
+    [TestMethod]
+    public async Task RestartDoesNotTrustCachedReadinessFromThePreviousService()
+    {
+        DisableScheduledChecks();
+        var firstClient = new FakeClient();
+        await using (var first = new WingetServiceRuntime(firstClient, _directory, new FakeNotifier()))
+        {
+            Assert.IsTrue(ParseAck(await first.HandleRequestAsync(new() { Command = "check" }, CancellationToken.None)).Accepted);
+            await WaitIdleAsync(first);
+        }
+
+        var secondClient = new FakeClient();
+        await using var second = new WingetServiceRuntime(secondClient, _directory, new FakeNotifier());
+        Assert.IsNull(second.GetStatus().Availability);
+        second.StartDetection();
+        await WaitIdleAsync(second);
+        Assert.AreEqual(1, firstClient.DetectionCalls);
+        Assert.AreEqual(1, secondClient.DetectionCalls);
+    }
+
+    private void DisableScheduledChecks()
+        => File.WriteAllText(Path.Combine(_directory, "settings.json"), "{\"properties\":{\"daily_check_enabled\":{\"value\":false},\"notify_updates\":{\"value\":false}}}");
+
     private static KitPipeRequest Envelope(string command, WingetServiceRequest request)
         => new() { Command = command, PayloadJson = JsonSerializer.Serialize(request, WingetServiceJsonContext.Default.WingetServiceRequest) };
 
@@ -833,19 +1010,21 @@ public sealed class WingetServiceTests
     {
         internal bool BlockChecks { get; init; }
         internal bool DelayChecksUntilReleased { get; init; }
-        internal bool FailChecks { get; init; }
+        internal bool FailChecks { get; set; }
         internal bool BlockInstalls { get; init; }
         internal bool WaitForNativeInstaller { get; init; }
         internal bool InstallSucceeds { get; init; } = true;
         internal bool VerificationPending { get; init; }
         internal IReadOnlyList<WingetPackageUpdate> SearchResults { get; init; } = [];
         internal Func<string, CancellationToken, Task<IReadOnlyList<WingetPackageUpdate>>>? SearchOperation { get; set; }
+        internal Func<CancellationToken, Task<WingetAvailability>>? DetectionOperation { get; set; }
         internal string? InstallOutput { get; init; }
         internal IProgress<WingetOperationProgress>? ProgressSink { get; private set; }
         internal Action? OnInstall { get; init; }
         internal WingetPackageUpdate? ReviewedPackage { get; init; }
         internal IReadOnlyList<WingetPackageAgreement> Agreements { get; init; } = [];
         internal int CheckCalls { get; private set; }
+        internal int DetectionCalls { get; private set; }
         internal int DownloadCalls { get; private set; }
         internal int InstallCalls { get; private set; }
         internal int NewInstallCalls { get; private set; }
@@ -856,7 +1035,10 @@ public sealed class WingetServiceTests
         internal TaskCompletionSource InstallRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<WingetAvailability> DetectAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new WingetAvailability(true, "test", "not-executed.exe", null));
+        {
+            DetectionCalls++;
+            return DetectionOperation?.Invoke(cancellationToken) ?? Task.FromResult(new WingetAvailability(true, "test", "not-executed.exe", null));
+        }
 
         public Task<IReadOnlyList<WingetPackageUpdate>> SearchAsync(string query, CancellationToken cancellationToken = default)
         {

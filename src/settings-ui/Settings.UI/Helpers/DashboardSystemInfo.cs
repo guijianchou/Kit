@@ -42,6 +42,7 @@ internal static class GpuInspector
     private static readonly object CacheGate = new();
     private static (GpuSnapshot Snapshot, DateTime ExpiresAt)? _cachedFailure;
     private static (GpuSnapshot Snapshot, DateTime ExpiresAt)? _cachedSuccess;
+    private static Task<GpuSnapshot>? _pendingSample;
 
     private static GpuSnapshot CacheFailure(GpuSnapshot failure)
     {
@@ -52,21 +53,33 @@ internal static class GpuInspector
         return failure;
     }
 
-    public static async Task<GpuSnapshot> SampleAsync(CancellationToken cancellationToken = default)
+    public static Task<GpuSnapshot> SampleAsync(CancellationToken cancellationToken = default)
     {
         lock (CacheGate)
         {
             if (_cachedFailure is { } cachedFail && DateTime.UtcNow < cachedFail.ExpiresAt)
             {
-                return cachedFail.Snapshot;
+                return Task.FromResult(cachedFail.Snapshot);
             }
 
             if (_cachedSuccess is { } cachedSucc && DateTime.UtcNow < cachedSucc.ExpiresAt)
             {
-                return cachedSucc.Snapshot;
+                return Task.FromResult(cachedSucc.Snapshot);
             }
-        }
 
+            if (_pendingSample == null || _pendingSample.IsCompleted)
+            {
+                _pendingSample = Task.Run(() => SampleCoreAsync(CancellationToken.None));
+                _ = _pendingSample.ContinueWith(task => _ = task.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+
+            return _pendingSample.WaitAsync(cancellationToken);
+        }
+    }
+
+    private static async Task<GpuSnapshot> SampleCoreAsync(CancellationToken cancellationToken)
+    {
         ProcessStartInfo startInfo = new()
         {
             FileName = "nvidia-smi",

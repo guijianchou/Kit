@@ -32,6 +32,9 @@
 #include "settings_window.h"
 #include "settings_window_startup.h"
 #include "ai_hub_ipc.h"
+#include "quick_access_host.h"
+#include "settings_open_request.h"
+#include "general_settings_snapshot.h"
 
 #define BUFSIZE 1024
 
@@ -216,7 +219,22 @@ try
         const auto name = base_element.Key();
         const auto value = base_element.Value();
 
-        if (name == L"general")
+        if (name == L"open_settings")
+        {
+            if (j.Size() == 1 && value.ValueType() == json::JsonValueType::Object)
+            {
+                const auto request = value.GetObjectW();
+                if (settings_open_request::valid(request))
+                {
+                    // Acknowledge accepted UI-thread intent before the potentially
+                    // slower process activation. A late/lost ack safely falls back
+                    // to the existing idempotent single-instance deep link.
+                    QuickAccessHost::acknowledge_settings_open(std::wstring{ request.GetNamedString(L"request_id") });
+                    open_settings_window(std::wstring{ request.GetNamedString(L"page") });
+                }
+            }
+        }
+        else if (name == L"general")
         {
             apply_general_settings(value.GetObjectW());
             send_all_settings_to_settings();
@@ -500,11 +518,17 @@ void run_settings_window(std::optional<std::wstring> settings_window)
 
         // Args 9, .... : Optional arguments depending on the options presented before. All by the same value.
 
-        // create general settings file to initialize the settings file with installation configurations like :
-        // 1. Run on start up.
-        if (save_settings.isDataLoadedSuccessfully)
+        // Initialize a missing file or publish changed runtime installation/module
+        // state. Compare against the very same read used to build this snapshot;
+        // an unchanged launch should not flush and replace settings.json.
+        if (save_settings.isDataLoadedSuccessfully && save_settings.durableSettings.has_value())
         {
-            PTSettingsHelper::save_general_settings(save_settings.to_json());
+            const auto current = save_settings.to_json();
+            const auto& durable = *save_settings.durableSettings;
+            if (general_settings_snapshot::needs_save(durable, current))
+            {
+                PTSettingsHelper::save_general_settings(general_settings_snapshot::merge(durable, current));
+            }
         }
         else
         {

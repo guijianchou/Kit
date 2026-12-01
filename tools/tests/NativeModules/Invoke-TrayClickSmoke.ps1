@@ -216,6 +216,7 @@ try {
     if ($SingleClickMode -in @('Both', 'QuickAccess')) { $scenarios += @{ Name = 'single-quick-access'; QuickAccess = $true; Kind = 'single'; Expected = 'Kit.QuickAccess' } }
     if ($SingleClickMode -in @('Both', 'Settings')) { $scenarios += @{ Name = 'single-settings'; QuickAccess = $false; Kind = 'single'; Expected = 'Kit.Settings' } }
     $scenarios += @{ Name = 'double-settings-only'; QuickAccess = $true; Kind = 'double'; Expected = 'Kit.Settings' }
+    $scenarios += @{ Name = 'double-settings-immediate'; QuickAccess = $false; Kind = 'double'; Expected = 'Kit.Settings' }
     $scenarios += @{ Name = 'pending-click-close'; QuickAccess = $true; Kind = 'close'; Expected = '' }
     foreach ($scenario in $scenarios) {
         Assert-NoKitProcesses
@@ -285,7 +286,11 @@ try {
                 $action = @($lines | Where-Object { $_.Contains('QuickAccessHost::start() called') -or $_.Contains('open_settings_window: called with target=') })[0]
                 $actionTime = [DateTime]::ParseExact($action.Substring(1, 26), 'yyyy-MM-dd HH:mm:ss.ffffff', [Globalization.CultureInfo]::InvariantCulture)
                 $record.ActionDelayMilliseconds = [Math]::Round(($actionTime - [DateTime]::Parse($record.ClickSent)).TotalMilliseconds)
-                if ($record.ActionDelayMilliseconds -lt ($record.DoubleClickMilliseconds - 60)) { throw 'Single-click action bypassed the double-click detection delay.' }
+                if ($scenario.QuickAccess) {
+                    if ($record.ActionDelayMilliseconds -lt ($record.DoubleClickMilliseconds - 60)) { throw 'Quick Access single-click bypassed the required double-click detection delay.' }
+                } elseif ($record.ActionDelayMilliseconds -ge $record.DoubleClickMilliseconds) {
+                    throw 'Settings-only single-click still waited for the double-click detection interval.'
+                }
             }
         }
         $record.Success = $true

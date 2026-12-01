@@ -78,13 +78,28 @@ public sealed partial class AIHubPageViewModel
         List<AuditIssueEnhanced> ruleIssues,
         IReadOnlyList<SecurityEvent> events,
         AuditResult snapshot,
-        bool interim)
+        bool interim) => ApplyPreparedAiAnalysis(PrepareAiAnalysis(result, ruleIssues, events, interim, _fullScanLogContext is not null), ruleIssues.Count, events, snapshot, interim);
+
+    internal sealed record PreparedAuditAnalysis(
+        AiHubAuditAnalysisService.AuditAnalysisResult Result,
+        IReadOnlyList<AuditIssue> Issues,
+        List<AuditIssueEnhanced> Merged,
+        IReadOnlyList<AuditIssueEnhanced> OrderedFindings,
+        IReadOnlyList<AuditIssueEnhanced> OrderedAiFindings,
+        bool ReplaceReviewedEvidence);
+
+    internal static PreparedAuditAnalysis PrepareAiAnalysis(
+        AiHubAuditAnalysisService.AuditAnalysisResult result,
+        List<AuditIssueEnhanced> ruleIssues,
+        IReadOnlyList<SecurityEvent> events,
+        bool interim,
+        bool fullScan)
     {
         if (!interim && result.Failure is not null && result.Issues is not null)
         {
             result = result with { CompleteEvidenceCoverage = false, IsPartial = true };
         }
-        if (!interim && _fullScanLogContext is not null && result.Issues is not null && !result.CompleteEvidenceCoverage)
+        if (!interim && fullScan && result.Issues is not null && !result.CompleteEvidenceCoverage)
         {
             result = result with { IsPartial = true };
         }
@@ -93,6 +108,23 @@ public sealed partial class AIHubPageViewModel
         {
             result = result with { CompleteEvidenceCoverage = false, IsPartial = true, Failure = "AnalysisEvidenceChanged" };
         }
+
+        var issues = result.Issues is null ? [] : AiHubAuditAnalysisService.DeduplicateIssues(result.Issues);
+        bool replaceReviewedEvidence = !interim && !result.IsPartial && result.Failure is null && result.CompleteEvidenceCoverage;
+        var merged = result.Issues is null ? [] : MergeIssues(ruleIssues, issues, events, replaceReviewedEvidence);
+        var orderedFindings = AuditRiskPolicy.OrderFindings(merged).ToArray();
+        var orderedAiFindings = orderedFindings.Where(IsPersistedAiFinding).ToArray();
+        return new(result, issues, merged, orderedFindings, orderedAiFindings, replaceReviewedEvidence);
+    }
+
+    private void ApplyPreparedAiAnalysis(
+        PreparedAuditAnalysis prepared,
+        int ruleIssueCount,
+        IReadOnlyList<SecurityEvent> events,
+        AuditResult snapshot,
+        bool interim)
+    {
+        var result = prepared.Result;
         if (_retainingAiReport && (interim || result.Issues is null || result.IsPartial || !result.CompleteEvidenceCoverage))
         {
             if (interim)
@@ -136,18 +168,15 @@ public sealed partial class AIHubPageViewModel
             return;
         }
 
-        var issues = AiHubAuditAnalysisService.DeduplicateIssues(result.Issues);
-        bool replaceReviewedEvidence = !interim && !result.IsPartial && result.Failure is null && result.CompleteEvidenceCoverage;
-        var merged = MergeIssues(ruleIssues, issues, events, replaceReviewedEvidence);
-        _auditMergedSummary = replaceReviewedEvidence
+        var issues = prepared.Issues;
+        var merged = prepared.Merged;
+        _auditMergedSummary = prepared.ReplaceReviewedEvidence
             ? PreferChinese() ? $"AI 已完成所选证据复核，以最终判定更新本次审计；未覆盖事件保留本地判断。当前共 {merged.Count} 项问题。"
                 : $"AI completed its selected evidence review and updated this audit. Unreviewed events retain local findings. {merged.Count} findings remain."
-            : "AIHub_AuditMergedSummaryFormat".FormatLocalized("Local rules: {0} · AI findings: {1} · After merging: {2}", ruleIssues.Count, issues.Count, merged.Count);
-        AllIssues.Clear();
-        foreach (var issue in merged)
-        {
-            AllIssues.Add(issue);
-        }
+            : "AIHub_AuditMergedSummaryFormat".FormatLocalized("Local rules: {0} · AI findings: {1} · After merging: {2}", ruleIssueCount, issues.Count, merged.Count);
+        _allIssues.ReplaceWith(merged);
+        _orderedAuditIssues = prepared.OrderedFindings;
+        _orderedAuditIssuesVersion = _allIssues.Version;
         HealthScore = HealthScoreCalculator.Calculate(merged);
         HealthScoreGrade = HealthScore >= 80 ? "AIHub_HealthScoreGrade_Good".GetLocalizedOrFallback("Good")
             : HealthScore >= 60 ? "AIHub_HealthScoreGrade_Warning".GetLocalizedOrFallback("Warning")
@@ -166,10 +195,7 @@ public sealed partial class AIHubPageViewModel
         }
         RebuildSections();
 
-        _aiReportFindings.Clear();
-        foreach (var issue in AuditRiskPolicy.OrderFindings(merged.Where(IsPersistedAiFinding)))
-        {
-            _aiReportFindings.Add(new AiReportFinding(
+        ReplaceAiReportFindings(() => prepared.OrderedAiFindings.Select(issue => new AiReportFinding(
                 PreferChinese() && !string.IsNullOrWhiteSpace(issue.TitleZh) ? issue.TitleZh : issue.Title,
                 issue.Severity == "High" ? HighLabel : issue.Severity == "Medium" ? MediumLabel : LowLabel,
                 string.Join(Environment.NewLine, new[]
@@ -178,8 +204,7 @@ public sealed partial class AIHubPageViewModel
                     PreferChinese() && !string.IsNullOrWhiteSpace(issue.RootCauseZh) ? issue.RootCauseZh : issue.RootCause,
                 }.Where(text => !string.IsNullOrWhiteSpace(text))),
                 ToEnhanced(issue).PriorityActionText,
-                issue.EventId));
-        }
+                issue.EventId)));
 
         AiReportSummaryText = interim
             ? PreferChinese() ? $"AI 分析仍在进行，已验证 {issues.Count} 项发现。" : $"AI analysis continues; {issues.Count} validated finding(s) are available."
@@ -295,19 +320,18 @@ public sealed partial class AIHubPageViewModel
 
         var aiFindings = AuditRiskPolicy.OrderFindings((history.Findings ?? []).Where(IsPersistedAiFinding)).ToList();
 
-        _aiReportFindings.Clear();
-        foreach (var issue in aiFindings)
+        ReplaceAiReportFindings(() => aiFindings.Select(issue =>
         {
             string details = string.Join(
                 Environment.NewLine,
                 new[] { issue.DisplayDescription, issue.PriorityReasonText }.Where(text => !string.IsNullOrWhiteSpace(text)));
-            _aiReportFindings.Add(new AiReportFinding(
+            return new AiReportFinding(
                 issue.DisplayTitle,
                 issue.IsHigh ? HighLabel : issue.IsMedium ? MediumLabel : LowLabel,
                 details,
                 issue.PriorityActionText,
-                issue.EventId));
-        }
+                issue.EventId);
+        }));
 
         bool isPartial = string.Equals(history.AnalysisOutcome, "partial", StringComparison.OrdinalIgnoreCase);
         AiReportSummaryText = !string.IsNullOrWhiteSpace(history.AiReportSummary)

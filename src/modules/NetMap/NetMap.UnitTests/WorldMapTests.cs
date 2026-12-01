@@ -11,6 +11,56 @@ namespace NetMap.UnitTests;
 public sealed class WorldMapTests
 {
     [TestMethod]
+    public async Task OverviewAndDetailPreparationShareCachedProjectedData()
+    {
+        var overviewTask = WorldMap.LoadOverviewAsync();
+        Assert.AreSame(overviewTask, WorldMap.LoadOverviewAsync());
+        var overview = await overviewTask;
+        Assert.AreSame(WorldMap.Countries, overview.Countries);
+        Assert.IsTrue(overview.Labels.Count > overview.Countries.Count, "Overview labels retain the small countries from the detailed source.");
+        Assert.IsTrue(overview.Labels.All(country => country.Rings.Count == 0), "Country labels must not carry detailed geometry.");
+        Assert.IsTrue(overview.Labels.Any(country => country.LabelRank <= 2 && !string.IsNullOrWhiteSpace(country.ChineseName)));
+
+        var detailTask = WorldMap.LoadDetailAsync();
+        Assert.AreSame(detailTask, WorldMap.LoadDetailAsync());
+        var detail = await detailTask;
+        CollectionAssert.AreEqual(
+            detail.Countries.Select(country => (country.Code, country.Name, country.ChineseName, country.Label, country.LabelRank)).ToArray(),
+            overview.Labels.Select(country => (country.Code, country.Name, country.ChineseName, country.Label, country.LabelRank)).ToArray(),
+            "The lightweight labels preserve names, positions, ranking and order exactly.");
+
+        VerifyProjection(overview.Countries.SelectMany(country => country.Rings), overview.Outlines);
+        VerifyProjection(detail.Countries.SelectMany(country => country.Rings), detail.CountryOutlines);
+        VerifyProjection(detail.Coastlines, detail.CoastlineOutlines);
+    }
+
+    [TestMethod]
+    public void ProjectedRingCullingIncludesBoundaryAndWorldCopies()
+    {
+        var ring = new ProjectedMapRing([new(950, 100), new(960, 100), new(960, 110)], 950, 100, 960, 110);
+        Assert.IsTrue(ring.Intersects(-MapViewport.WorldWidth, -20, 90, 0, 120), "The western date-line copy must be visible.");
+        Assert.IsFalse(ring.Intersects(0, -20, 90, 0, 120), "The untranslated ring is outside that viewport.");
+        Assert.IsTrue(ring.Intersects(MapViewport.WorldWidth, 1910, 100, 1920, 110), "The eastern copy must use the same cached projection.");
+        Assert.IsTrue(ring.Intersects(0, 960, 110, 970, 120), "Touching bounds are retained, including polygon closure edges.");
+        Assert.IsFalse(ring.Intersects(0, 950, 111, 960, 120));
+    }
+
+    private static void VerifyProjection(IEnumerable<MapCoordinate[]> source, IReadOnlyList<ProjectedMapRing> projected)
+    {
+        var rings = source.ToArray();
+        Assert.AreEqual(rings.Length, projected.Count);
+        for (int i = 0; i < rings.Length; i++)
+        {
+            var expected = rings[i].Select(MapViewport.Project).ToArray();
+            CollectionAssert.AreEqual(expected, projected[i].Points.ToArray());
+            Assert.AreEqual(expected.Min(point => point.X), projected[i].Left);
+            Assert.AreEqual(expected.Max(point => point.X), projected[i].Right);
+            Assert.AreEqual(expected.Min(point => point.Y), projected[i].Top);
+            Assert.AreEqual(expected.Max(point => point.Y), projected[i].Bottom);
+        }
+    }
+
+    [TestMethod]
     public void DetailedMapAddsRealGeometryAndSeparatelyEmbeddedCoastlines()
     {
         int overviewVertices = WorldMap.Countries.Sum(country => country.Rings.Sum(ring => ring.Length));

@@ -12,10 +12,23 @@ public sealed record MapCountry(string Code, string Name, MapCoordinate Label, I
 
 public sealed record MapCity(string Name, string ChineseName, string CountryCode, MapCoordinate Location, int Rank, bool Capital);
 
+public sealed record ProjectedMapRing(IReadOnlyList<MapPoint> Points, double Left, double Top, double Right, double Bottom)
+{
+    public bool Intersects(double offset, double left, double top, double right, double bottom) =>
+        Right + offset >= left && Left + offset <= right && Bottom >= top && Top <= bottom;
+}
+
+public sealed record MapOverview(IReadOnlyList<MapCountry> Countries, IReadOnlyList<MapCountry> Labels, IReadOnlyList<ProjectedMapRing> Outlines);
+
+public sealed record MapDetail(IReadOnlyList<MapCountry> Countries, IReadOnlyList<MapCoordinate[]> Coastlines, IReadOnlyList<MapCity> Cities, IReadOnlyList<ProjectedMapRing> CountryOutlines, IReadOnlyList<ProjectedMapRing> CoastlineOutlines);
+
 public static class WorldMap
 {
     private static readonly Lazy<IReadOnlyList<MapCountry>> Data = new(Load);
+    private static readonly Lazy<IReadOnlyList<MapCountry>> Labels = new(LoadLabels);
     private static readonly Lazy<MapDetail> Detail = new(LoadDetail);
+    private static readonly Lazy<Task<MapOverview>> OverviewTask = new(() => Task.Run(() => new MapOverview(Data.Value, Labels.Value, Project(Data.Value.SelectMany(country => country.Rings)))));
+    private static readonly Lazy<Task<MapDetail>> DetailTask = new(() => Task.Run(() => Detail.Value));
 
     public static IReadOnlyList<MapCountry> Countries => Data.Value;
 
@@ -24,6 +37,13 @@ public static class WorldMap
     public static IReadOnlyList<MapCoordinate[]> Coastlines => Detail.Value.Coastlines;
 
     public static IReadOnlyList<MapCity> Cities => Detail.Value.Cities;
+
+    // Cancellation belongs to each caller's wait, never to the shared resource load.
+    public static Task<MapOverview> LoadOverviewAsync() => OverviewTask.Value;
+
+    public static Task<MapDetail> LoadDetailAsync() => DetailTask.Value;
+
+    public static MapCountry? FindLoadedCountry(string code) => Data.IsValueCreated ? Data.Value.FirstOrDefault(country => country.Code == code) : null;
 
     public static MapCoordinate? Locate(string code, GeoInfo? geography)
     {
@@ -44,15 +64,25 @@ public static class WorldMap
         return ReadCountries(document.RootElement);
     }
 
+    private static IReadOnlyList<MapCountry> LoadLabels()
+    {
+        using var stream = typeof(WorldMap).Assembly.GetManifestResourceStream("NetMapLib.Data.world-labels.json")!;
+        using var document = JsonDocument.Parse(stream);
+        return ReadCountries(document.RootElement);
+    }
+
     private static IReadOnlyList<MapCountry> ReadCountries(JsonElement entries)
     {
         var countries = new List<MapCountry>();
         foreach (var entry in entries.EnumerateArray())
         {
             var rings = new List<MapCoordinate[]>();
-            foreach (var ring in entry.GetProperty("rings").EnumerateArray())
+            if (entry.TryGetProperty("rings", out var outline))
             {
-                rings.Add(ring.EnumerateArray().Select(point => new MapCoordinate(point[0].GetDouble(), point[1].GetDouble())).ToArray());
+                foreach (var ring in outline.EnumerateArray())
+                {
+                    rings.Add(ring.EnumerateArray().Select(point => new MapCoordinate(point[0].GetDouble(), point[1].GetDouble())).ToArray());
+                }
             }
 
             var label = entry.GetProperty("label");
@@ -76,8 +106,13 @@ public static class WorldMap
             new(city.GetProperty("label")[0].GetDouble(), city.GetProperty("label")[1].GetDouble()),
             city.GetProperty("rank").GetInt32(),
             city.GetProperty("capital").GetBoolean())).ToArray();
-        return new(ReadCountries(root.GetProperty("countries")), coastlines, cities);
+        var countries = ReadCountries(root.GetProperty("countries"));
+        return new(countries, coastlines, cities, Project(countries.SelectMany(country => country.Rings)), Project(coastlines));
     }
 
-    private sealed record MapDetail(IReadOnlyList<MapCountry> Countries, IReadOnlyList<MapCoordinate[]> Coastlines, IReadOnlyList<MapCity> Cities);
+    private static IReadOnlyList<ProjectedMapRing> Project(IEnumerable<MapCoordinate[]> rings) => rings.Select(ring =>
+    {
+        var points = ring.Select(MapViewport.Project).ToArray();
+        return new ProjectedMapRing(points, points.Min(point => point.X), points.Min(point => point.Y), points.Max(point => point.X), points.Max(point => point.Y));
+    }).ToArray();
 }

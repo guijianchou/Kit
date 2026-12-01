@@ -4,6 +4,13 @@
 
 ## English
 
+### 3.8.2 (2026-11-30)
+
+- **Settings and Home reuse:** retain Settings and its visited pages when closed to the tray, while preserving real shutdown and settings flush. Open Settings immediately on a single tray click when Quick Access is disabled, and use the existing IPC path for Quick Access navigation. Home shares recent direct/proxy observations and in-flight requests, and retains decoded Quick Access icon pixels across navigation instead of clearing and reloading each image.
+- **AI Hub loading:** remove synchronous browser-profile discovery from page construction, defer expensive tab content and retain it after creation, and parse policy Markdown only when its preview is needed. Keep running analysis, drafts and scroll state across navigation; hidden presentation updates are coalesced before returning.
+- **WinGet readiness:** distinguish a completed availability check with an unknown version from a check still in progress. Refresh status immediately after rapid navigation, reuse successful availability checks for a bounded interval, and retain recovery when a check fails or expires.
+- **Loading stability:** load and project NetMap data asynchronously, construct map geometry in bounded UI batches, and preserve hidden measurement sessions. Batch Localserver log catch-up, gate edits until its initial catalog has loaded, and retain hidden UDP history. Avoid redundant localization and appearance work while preserving dynamic content, live language/font changes and theme updates.
+
 ### 3.8.1 (2026-11-29)
 
 - **Interface refinements:** place Recent Codex calls above Session activity in AI Usage. Remove WinGet's repeating operation pulse and indeterminate installation animation; keep real percentage progress, show static phase and byte information when the percentage is unknown, and use translucent Mica surfaces with distinct selection and status colors. Simplify the weekly image header to basic system information and display a finding-based stability score using the existing audit deductions; incomplete coverage or missing complete review remains unscored.
@@ -1084,6 +1091,13 @@ Consolidates the changes developed in 3.6.4–3.6.8 since the 3.6.3 release.
 ## 中文
 
 ## 更新日志
+
+### 3.8.2（2026-11-30）
+
+- **设置与首页复用：** 关闭到托盘时保留 Settings 及已访问页面，真实退出仍保存设置并释放资源。关闭 Quick Access 时托盘单击立即打开设置，Quick Access 页面跳转优先使用既有 IPC。Home 共享近期直连/代理观测与在途请求，返回时保留 Quick Access 图标的已解码像素，不再逐个清空重载。
+- **AI Hub 加载：** 从页面构造中移除同步浏览器配置目录扫描，延后较重的标签内容创建并在创建后保留，仅在需要预览时解析策略 Markdown。切页保留运行中的分析、草稿和滚动位置，隐藏期间合并显示更新。
+- **WinGet 就绪状态：** 区分“检测完成但版本号未知”和“仍在检测”，修复快速切页后未立即刷新状态的问题；成功的可用性检测在有限时间内复用，失败或过期后仍可恢复检测。
+- **加载稳定性：** NetMap 后台加载和投影地图数据，UI 分批构建几何，隐藏时保持测量会话。Localserver 分批追赶日志、初始目录加载成功后再允许编辑，UDP 保留隐藏期间的历史。减少重复本地化与外观处理，同时保留动态内容、语言/字体即时切换和主题更新。
 
 ### 3.8.1（2026-11-29）
 

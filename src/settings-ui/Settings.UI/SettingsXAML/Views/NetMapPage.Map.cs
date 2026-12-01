@@ -28,44 +28,7 @@ public sealed partial class NetMapPage
     private long mapGeneration = long.MinValue;
     private Point? mapDragPosition;
     private bool mapPanQueued;
-    private int graticuleStep = 30;
-
-    private static PathGeometry BuildMapGeometry(IEnumerable<MapCoordinate[]> rings, bool closed, Rect? visible)
-    {
-        var geometry = new PathGeometry { FillRule = FillRule.Nonzero };
-        foreach (var ring in rings)
-        {
-            if (ring.Length < (closed ? 3 : 2))
-            {
-                continue;
-            }
-
-            var points = ring.Select(Project).ToArray();
-            double left = points.Min(point => point.X);
-            double right = points.Max(point => point.X);
-            double top = points.Min(point => point.Y);
-            double bottom = points.Max(point => point.Y);
-            foreach (double offset in new[] { -MapViewport.WorldWidth, 0, MapViewport.WorldWidth })
-            {
-                if (visible is { } bounds && (right + offset < bounds.Left || left + offset > bounds.Right || bottom < bounds.Top || top > bounds.Bottom))
-                {
-                    continue;
-                }
-
-                var figure = new PathFigure { StartPoint = new(points[0].X + offset, points[0].Y), IsClosed = closed, IsFilled = closed };
-                var segment = new PolyLineSegment();
-                for (int i = 1; i < points.Length; i++)
-                {
-                    segment.Points.Add(new(points[i].X + offset, points[i].Y));
-                }
-
-                figure.Segments.Add(segment);
-                geometry.Figures.Add(figure);
-            }
-        }
-
-        return geometry;
-    }
+    private int graticuleStep;
 
     private void UpdateMapDetail()
     {
@@ -78,25 +41,31 @@ public sealed partial class NetMapPage
             {
                 // Cache a generous region around the viewport. Drag frames reuse the
                 // geometry until its edge is reached; off-screen islands stay unbuilt.
-                detailBounds = new(view.X - view.Width, view.Y - view.Height, view.Width * 3, view.Height * 3);
-                detailGeometry = BuildMapGeometry(WorldMap.DetailedCountries.SelectMany(country => country.Rings), closed: true, detailBounds);
-                coastlineGeometry = BuildMapGeometry(WorldMap.Coastlines, closed: false, detailBounds);
+                EnsureDetailPreparation(view);
             }
 
-            WorldOutline.Data = detailGeometry;
-            WorldCoastline.Data = coastlineGeometry;
+            bool covered = detailGeometry != null && Contains(detailBounds, view);
+            if (covered && detailPreparation != null && !Contains(pendingDetailBounds, view))
+            {
+                detailPreparation.Cancel();
+                detailPreparation = null;
+            }
+
+            WorldOutline.Data = covered ? detailGeometry : overviewGeometry;
+            WorldCoastline.Data = covered ? coastlineGeometry : null;
         }
         else
         {
+            detailPreparation?.Cancel();
+            detailPreparation = null;
             WorldOutline.Data = overviewGeometry;
             WorldCoastline.Data = null;
         }
 
         int step = mapViewport.Scale >= 10 ? 2 : mapViewport.Scale >= 4 ? 5 : detailed ? 10 : 30;
-        if (step != graticuleStep)
+        if (step != graticuleStep || (graticulePreparation != null && pendingGraticuleStep != step))
         {
-            graticuleStep = step;
-            WorldGraticule.Data = BuildGraticuleGeometry(step);
+            EnsureGraticulePreparation(step);
         }
 
         ToolTipService.SetToolTip(MapView, NetMapViewModel.Text("MapNavigationHint"));
@@ -130,10 +99,10 @@ public sealed partial class NetMapPage
 
         bool chinese = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         int count = 0;
-        var routeCountries = ViewModel.Snapshot.Hops.Select(hop => hop.Geography?.CountryCode)
-            .Concat(new[] { ViewModel.Snapshot.Direct.Geography?.CountryCode, ViewModel.Snapshot.Proxy.Geography?.CountryCode })
+        var routeCountries = ViewModel.PresentedSnapshot.Hops.Select(hop => hop.Geography?.CountryCode)
+            .Concat(new[] { ViewModel.PresentedSnapshot.Direct.Geography?.CountryCode, ViewModel.PresentedSnapshot.Proxy.Geography?.CountryCode })
             .Where(code => !string.IsNullOrEmpty(code)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var country in WorldMap.DetailedCountries.OrderByDescending(country => routeCountries.Contains(country.Code)).ThenBy(country => country.LabelRank))
+        foreach (var country in overviewData.Labels.OrderByDescending(country => routeCountries.Contains(country.Code)).ThenBy(country => country.LabelRank))
         {
             if ((mapViewport.Scale < 1.4 && country.LabelRank > 2) || (mapViewport.Scale < 3 && country.LabelRank > 4))
             {
@@ -148,9 +117,9 @@ public sealed partial class NetMapPage
             }
         }
 
-        if (mapViewport.Scale >= 1.4)
+        if (mapViewport.Scale >= 1.4 && detailData != null)
         {
-            foreach (var city in WorldMap.Cities.OrderByDescending(city => routeCountries.Contains(city.CountryCode)).ThenBy(city => city.Rank).ThenByDescending(city => city.Capital))
+            foreach (var city in detailData.Cities.OrderByDescending(city => routeCountries.Contains(city.CountryCode)).ThenBy(city => city.Rank).ThenByDescending(city => city.Capital))
             {
                 if ((mapViewport.Scale < 3 && city.Rank > 1) || (mapViewport.Scale < 5 && city.Rank > 3))
                 {

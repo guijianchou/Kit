@@ -152,14 +152,11 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     private readonly TaskProgressClock _auditClock;
     private readonly TaskProgressClock _optimizationClock;
     private readonly GpoRuleConfigured _gpoConfiguration;
-    private readonly CacheCleanupService _cacheCleanupService = new();
-    private readonly OptimizationAnalysisService _optimizationAnalysisService = new();
+    private readonly Lazy<CacheCleanupService> _cacheCleanupService = new(() => new CacheCleanupService());
     private readonly DownloadOrganizerService _downloadOrganizerService = new();
-    private OptimizationExecutionService _optimizationExecutor;
-    private OptimizationExecutionService OptimizationExecutor => _optimizationExecutor ??= new(_cacheCleanupService, _downloadOrganizerService);
-    private readonly AuditHistoryStorage _auditHistoryStorage = new();
-    private readonly SecurityPolicyService _securityService = new();
-    private readonly ObservableCollection<AiReportFinding> _aiReportFindings = new();
+    private readonly OptimizationHistoryStorage _optimizationHistoryStorage = new();
+    private readonly Task<AuditHistoryStorage> _auditHistoryStorageTask = Task.Run(() => new AuditHistoryStorage());
+    private readonly AIHubPresentationCollection<AiReportFinding> _aiReportFindings = new();
     private readonly List<SecurityEvent> _lastAuditEvents = new();
     private readonly ScanProgressModel _scanProgress = new();
 
@@ -169,6 +166,9 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
     private readonly AuditAnalysisCache _incrementalAiCache = new(System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kit", "AIHub", "State", "audit_analysis_cache.json"));
+    private OptimizationAnalysisService _optimizationAnalysisService;
+    private OptimizationExecutionService _optimizationExecutor;
+    private OptimizationExecutionService OptimizationExecutor => _optimizationExecutor ??= new(_cacheCleanupService.Value, _downloadOrganizerService, _optimizationHistoryStorage);
     private bool _persistCurrentAudit;
     private Task _auditHistoryWriteTask = Task.CompletedTask;
     private DateTime? _lastCompletedAuditUtc;
@@ -251,7 +251,8 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         ISettingsRepository<GeneralSettings> generalSettingsRepository,
         ISettingsRepository<AIHubSettings> moduleSettingsRepository,
         Func<string, int> ipcSendMethod,
-        DispatcherQueue dispatcherQueue = null)
+        DispatcherQueue dispatcherQueue = null,
+        bool presentationActive = true)
     {
         _generalSettingsRepository = generalSettingsRepository ?? throw new ArgumentNullException(nameof(generalSettingsRepository));
         _moduleSettingsRepository = moduleSettingsRepository ?? throw new ArgumentNullException(nameof(moduleSettingsRepository));
@@ -261,8 +262,10 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         _optimizationClock = new TaskProgressClock(_dispatcherQueue, () => OnPropertyChanged(nameof(OptimizationElapsedText)));
 
         _gpoConfiguration = ModuleGpoHelper.GetModuleGpoConfiguration(ModuleType.AIHub);
+        _auditAiAvailable = () => _aiEngine is not null && _auditAiCanAttempt;
 
         AiHub = AiHubViewModel.AcquireShared(_dispatcherQueue);
+        SetPresentationActive(presentationActive);
 
         // Load persisted tab
         try
@@ -301,32 +304,46 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
         // Load cached audit history
         LoadRecentAudit();
+        _ = LoadDownloadsPathAsync();
 
         // Seed the indicator from the cached verdict. This deliberately does not probe:
         // opening the page must not start a kernel process, and the constraint is that the
         // AI service is only exercised while the module is enabled.
-        _ = InitializeAiReadinessAsync();
+        Initialization = InitializeAiReadinessAsync();
         if (ActiveTabIndex == 1)
         {
             _ = RefreshOptimizationHistoryAsync();
         }
     }
 
+    internal Task Initialization { get; }
+
     private async Task InitializeAiReadinessAsync()
     {
-        await AiHub.Initialization.ConfigureAwait(false);
-        EnqueueOnUI(() =>
+        try
         {
-            if (!AiHub.CanToggle)
+            await AiHub.Initialization.ConfigureAwait(false);
+            if (_disposed || !AiHub.CanToggle)
             {
                 return;
             }
 
-            _aiEngine = AiHubEngine.Current;
-            _aiEngine.StateChanged += OnEngineStateChanged;
-            RefreshAiReadinessFromCache();
-            OnPropertyChanged(nameof(CanRecheckAiReadiness));
-        });
+            // Shared configuration owns policy initialization. Constructing the
+            // consumer here cannot synchronously initialize the engine on page entry.
+            _optimizationAnalysisService = await Task.Run(() => new OptimizationAnalysisService()).ConfigureAwait(false);
+            EnqueueOnUI(() =>
+            {
+                _aiEngine = AiHubEngine.Current;
+                _aiEngine.StateChanged += OnEngineStateChanged;
+                RefreshAiReadinessFromCache();
+                OnPropertyChanged(nameof(CanRecheckAiReadiness));
+            });
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError("Failed to initialize AI Hub page services", exception);
+            EnqueueOnUI(() => ShowStatus("AIHub_Optimization_ExecutionFailed".GetLocalizedOrFallback("The operation could not finish. Review the execution history before trying again."), InfoBarSeverity.Error));
+        }
     }
 
     public void RefreshLocalization()
@@ -448,7 +465,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
             if (Set(ref _activeTabIndex, value))
             {
-                if (value == 1)
+                if (value == 1 && !_optimizationHistoryLoaded)
                 {
                     _ = RefreshOptimizationHistoryAsync();
                 }
@@ -544,8 +561,12 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
     public DateTimeOffset LatestSelectableAuditDate => DateTimeOffset.Now;
 
-    internal Task<WeeklyAuditReport> LoadWeeklyReportAsync() => _auditHistoryStorage.LoadWeeklyReportAsync(
-        DateOnly.FromDateTime(SelectedAuditDate?.Date ?? DateTime.Today), TimeZoneInfo.Local);
+    internal async Task<WeeklyAuditReport> LoadWeeklyReportAsync()
+    {
+        var endDate = DateOnly.FromDateTime(SelectedAuditDate?.Date ?? DateTime.Today);
+        var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
+        return await storage.LoadWeeklyReportAsync(endDate, TimeZoneInfo.Local).ConfigureAwait(false);
+    }
 
     public int HighCount
     {
@@ -823,7 +844,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     public string RecoverableCleanupTitle => "AIHub_RecoverableCleanupTitle".GetLocalizedOrFallback("Reviewed snapshot only");
     public string RecoverableCleanupDescription => "AIHub_RecoverableCleanupDescription".GetLocalizedOrFallback("Scope, age and changes are rechecked per file before deletion; new, changed, locked or inaccessible files are skipped.");
 
-    public AuditIssueEnhanced AuditPriorityFinding => AuditRiskPolicy.OrderFindings(AllIssues).FirstOrDefault();
+    public AuditIssueEnhanced AuditPriorityFinding => OrderedAuditIssues.Count > 0 ? OrderedAuditIssues[0] : null;
     public bool HasAuditPriority => AuditPriorityFinding != null;
     public string PriorityCalloutBadgeText => "AIHub_PriorityCalloutBadgeText".GetLocalizedOrFallback("Review first");
     public string AuditPriorityTitle => AuditPriorityFinding?.DisplayTitle ?? string.Empty;
@@ -977,7 +998,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         private set => Set(ref _auditStatusText, value);
     }
 
-    public ObservableCollection<AuditIssueEnhanced> AllIssues { get; } = new();
+    public ObservableCollection<AuditIssueEnhanced> AllIssues => _allIssues;
 
     public ObservableCollection<AuditIssueEnhanced> FilteredIssues { get; } = new();
 
@@ -1181,6 +1202,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
             EnqueueOnUI(() =>
             {
+                _auditAiCanAttempt = readiness.CanAttempt;
                 AiReadinessLevel = readiness.Level;
                 AiReadinessText = DescribeReadiness(readiness);
                 UpdateEngineAndModelInfo(readiness);
@@ -1240,6 +1262,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
             {
                 return;
             }
+            _auditAiCanAttempt = readiness.CanAttempt;
             AiReadinessLevel = readiness.Level;
             AiReadinessText = DescribeReadiness(readiness);
             UpdateEngineAndModelInfo(readiness);
@@ -1630,7 +1653,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         private set => Set(ref _temporaryFilesBytes, value);
     }
 
-    public ObservableCollection<TempFileInfo> OptimizationCandidates { get; } = new();
+    public ObservableCollection<TempFileInfo> OptimizationCandidates => _optimizationCandidates;
     public ObservableCollection<OptimizationCategoryViewModel> OptimizationCategories { get; } = new();
     public ObservableCollection<OptimizationCategoryViewModel> DownloadCategories { get; } = new();
     public ObservableCollection<OptimizationCategoryViewModel> CacheCategories { get; } = new();
@@ -1649,6 +1672,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     public ObservableCollection<OptimizationRunViewModel> OptimizationHistory { get; } = new();
     private OptimizationRunViewModel _selectedOptimizationRun;
     private bool _loadingOptimizationHistory;
+    private bool _optimizationHistoryLoaded;
     private long _optimizationHistoryGeneration;
     public OptimizationRunViewModel SelectedOptimizationRun
     {
@@ -1668,22 +1692,16 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         long generation = _optimizationHistoryGeneration;
         try
         {
-            var executor = OptimizationExecutor;
-            var history = await Task.Run(() => executor.LoadHistoryAsync()).ConfigureAwait(false);
+            var history = await _optimizationHistoryStorage.LoadAsync().ConfigureAwait(false);
             EnqueueOnUI(() =>
             {
                 if (IsOptimizing || generation != _optimizationHistoryGeneration)
                 {
                     return;
                 }
-                var selectedId = SelectedOptimizationRun?.Record.RunId;
-                OptimizationHistory.Clear();
-                foreach (var record in history)
-                {
-                    OptimizationHistory.Add(new OptimizationRunViewModel(record));
-                }
-                SelectedOptimizationRun = OptimizationHistory.FirstOrDefault(run => run.Record.RunId == selectedId) ?? OptimizationHistory.FirstOrDefault();
-                OnPropertyChanged(nameof(HasOptimizationHistory));
+                _optimizationHistorySnapshot = history;
+                _optimizationHistoryLoaded = true;
+                PresentOptimizationHistory();
             });
         }
         catch (Exception ex)
@@ -1735,7 +1753,26 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     private bool _cachesScanned;
     public ICommand OrganizeDownloadsCommand { get; }
     public string OrganizeDownloadsLabel => "AIHub_OrganizeDownloadsLabel".GetLocalizedOrFallback("Organize downloads");
-    public string DownloadsPath => _downloadOrganizerService.GetDownloadsPath() ?? "AIHub_DownloadsUnavailable".GetLocalizedOrFallback("Downloads folder unavailable");
+    private string _downloadsPath;
+
+    public string DownloadsPath => _downloadsPath ?? "AIHub_DownloadsUnavailable".GetLocalizedOrFallback("Downloads folder unavailable");
+
+    private async Task LoadDownloadsPathAsync()
+    {
+        try
+        {
+            string path = await Task.Run(_downloadOrganizerService.GetDownloadsPath).ConfigureAwait(false);
+            EnqueueOnUI(() =>
+            {
+                _downloadsPath = path;
+                OnPropertyChanged(nameof(DownloadsPath));
+            });
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError("Failed to resolve the downloads folder", exception);
+        }
+    }
     public bool HasDownloadResults => DownloadCategories.Count > 0;
     public bool HasCacheResults => CacheCategories.Count > 0;
     public string DownloadsResultSummary => DescribeOptimizationScope("move", _downloadsScanned);
@@ -2000,8 +2037,9 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         try
         {
             int retentionDays = _moduleSettingsRepository.SettingsConfig.Properties.RetentionDays.Value;
-            await _auditHistoryStorage.SaveHistoryAsync(result, retentionDays).ConfigureAwait(false);
-            AuditHistoryStatistics statistics = await _auditHistoryStorage.GetStatisticsAsync().ConfigureAwait(false);
+            var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
+            await storage.SaveHistoryAsync(result, retentionDays).ConfigureAwait(false);
+            AuditHistoryStatistics statistics = await storage.GetStatisticsAsync().ConfigureAwait(false);
             EnqueueOnUI(() => ApplyStatistics(statistics));
         }
         catch (Exception ex)
@@ -2037,6 +2075,9 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
     private async Task<OptimizationAnalysisResult> AnalyzeOptimizationCandidatesAsync(List<TempFileInfo> items, CancellationToken token, string action = null)
     {
+        var cache = action is null or "delete"
+            ? await Task.Run(() => _cacheCleanupService.Value, token).ConfigureAwait(false)
+            : null;
         EnqueueOnUI(() =>
         {
             if (action is null || action == "move")
@@ -2047,14 +2088,8 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
             if (action is null || action == "delete")
             {
                 _cachesScanned = true;
-                ApplyInventoryReport(_cacheCleanupService.InventoryReport);
-                UserDirectorySummaries.Clear();
-                foreach (string summary in _cacheCleanupService.UserDirectorySummaries)
-                {
-                    UserDirectorySummaries.Add(summary);
-                }
-
-                OnPropertyChanged(nameof(HasUserDirectorySummaries));
+                ApplyInventoryReport(cache.InventoryReport);
+                PresentUserDirectorySummaries(cache.UserDirectorySummaries.ToArray());
             }
 
             _observedOptimizationItems.AddRange(items);
@@ -2085,7 +2120,12 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         });
         try
         {
-            var result = await _optimizationAnalysisService.AnalyzeAsync(items, PreferChinese() ? "zh-CN" : "en-US", progress, token);
+            await Initialization.WaitAsync(token).ConfigureAwait(false);
+
+            // A failed shared configuration load can be retried from General.
+            // Resolve again on the worker if this page predates that successful retry.
+            var service = _optimizationAnalysisService ??= await Task.Run(() => new OptimizationAnalysisService(), token).ConfigureAwait(false);
+            var result = await service.AnalyzeAsync(items, PreferChinese() ? "zh-CN" : "en-US", progress, token).ConfigureAwait(false);
             Logger.LogInfo($"Optimization review finished: code={result.ErrorCode}, approved={result.Items.Count}, unreviewed={result.UnreviewedCount}, skipped={result.SkippedCount}");
             token.ThrowIfCancellationRequested();
             return result;
@@ -2138,7 +2178,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
                 }, token);
 
                 var downloadsTask = _downloadOrganizerService.ScanAsync(token);
-                var cacheTask = _cacheCleanupService.ScanAsync(token);
+                var cacheTask = _cacheCleanupService.Value.ScanAsync(token);
 
                 await Task.WhenAll(downloadsTask, cacheTask);
 
@@ -2179,7 +2219,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
                     RecalculateCandidateMetrics();
                     OptimizationWorkflowStatus = analysis.Describe(PreferChinese());
-                    if (_cacheCleanupService.ScanTruncated)
+                    if (_cacheCleanupService.Value.ScanTruncated)
                     {
                         OptimizationWorkflowStatus += "AIHub_Optimization_ScanLimitReached".GetLocalizedOrFallback(" · Scan limit reached; showing reviewed subset");
                     }
@@ -2315,7 +2355,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         {
             try
             {
-                var caches = await _cacheCleanupService.ScanAsync(token);
+                var caches = await _cacheCleanupService.Value.ScanAsync(token);
                 var analysis = await AnalyzeOptimizationCandidatesAsync(caches, token, "delete");
                 caches = analysis.Items.ToList();
                 long cacheBytes = caches.Sum(c => c.SizeInBytes);
@@ -2345,7 +2385,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
                     RecalculateCandidateMetrics();
                     OptimizationWorkflowStatus = analysis.Describe(PreferChinese());
-                    if (_cacheCleanupService.ScanTruncated)
+                    if (_cacheCleanupService.Value.ScanTruncated)
                     {
                         OptimizationWorkflowStatus += "AIHub_Optimization_ScanLimitReached".GetLocalizedOrFallback(" · Scan limit reached; showing reviewed subset");
                     }
@@ -2452,6 +2492,14 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
     private void RecalculateCandidateMetrics()
     {
+        CandidatesCount = OptimizationCandidates.Count;
+        CandidatesBytes = OptimizationCandidates.Sum(c => c.SizeInBytes);
+        if (_presentation.Defer(AIHubPresentationPart.Optimization, RecalculateCandidateMetrics))
+        {
+            UpdateSelectionMetrics();
+            return;
+        }
+
         var expandedCategories = OptimizationCategories.Where(category => category.IsExpanded)
             .Select(category => (category.Items[0].Action, category.Name, category.Path)).ToHashSet();
         var expandedGroups = CacheGroups.Concat(CacheGroups.SelectMany(group => group.Projects))
@@ -2512,8 +2560,6 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         OnPropertyChanged(nameof(CleanableCapacityText));
         OnPropertyChanged(nameof(HasDownloadResults));
         OnPropertyChanged(nameof(HasCacheResults));
-        CandidatesCount = OptimizationCandidates.Count;
-        CandidatesBytes = OptimizationCandidates.Sum(c => c.SizeInBytes);
         OnPropertyChanged(nameof(HasOptimizationResults));
         UpdateSelectionMetrics();
     }
@@ -2523,6 +2569,13 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         var selected = OptimizationCandidates.Where(c => c.IsSelected).ToList();
         SelectedCandidatesCount = selected.Count;
         SelectedCandidatesBytes = selected.Sum(c => c.SizeInBytes);
+        if (!_presentation.IsActive)
+        {
+            _presentation.Defer(AIHubPresentationPart.Optimization, RecalculateCandidateMetrics);
+            RefreshCommands();
+            return;
+        }
+
         RefreshFluentSelection();
         foreach (var category in OptimizationCategories)
         {
@@ -2538,6 +2591,11 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
     private void ApplyOptimizationFilters()
     {
+        if (_presentation.Defer(AIHubPresentationPart.Optimization, RecalculateCandidateMetrics))
+        {
+            return;
+        }
+
         var terms = _optimizationSearchText.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
         bool Matches(TempFileInfo item) => _optimizationFilterIndex switch
         {
@@ -2644,7 +2702,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
                         "Executing confirmed actions... ({0}/{1})", update.ProcessedCount, update.TotalCount);
                 });
             });
-            var executor = OptimizationExecutor;
+            var executor = await Task.Run(() => OptimizationExecutor, token);
             var result = await executor.ExecuteAsync(selectedItems, progress, token);
             if (_disposed)
             {
@@ -2676,13 +2734,8 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
             RecalculateCandidateMetrics();
             var record = result.Record;
             var run = new OptimizationRunViewModel(record);
-            OptimizationHistory.Insert(0, run);
-            while (OptimizationHistory.Count > 20)
-            {
-                OptimizationHistory.RemoveAt(OptimizationHistory.Count - 1);
-            }
-            SelectedOptimizationRun = run;
-            OnPropertyChanged(nameof(HasOptimizationHistory));
+            _optimizationHistorySnapshot = new[] { record }.Concat(_optimizationHistorySnapshot).Take(20).ToArray();
+            PresentOptimizationHistory(record.RunId);
             ScanPhase = ScanPhase.SelectingTargets;
             OptimizationProgress = record.TotalCount == 0 ? 0 : 100.0 * record.ProcessedCount / record.TotalCount;
             OptimizationWorkflowStatus = run.Summary;
@@ -2761,6 +2814,8 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     {
         if (!_disposed)
         {
+            SetPresentationActive(false);
+            _presentation.Dispose();
             if (IsAiAnalyzing)
             {
                 CompleteAiInterruption(_auditOverviewSnapshot, cancelled: true);

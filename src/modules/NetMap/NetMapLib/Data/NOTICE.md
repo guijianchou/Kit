@@ -20,3 +20,7 @@ to 0.001 degrees, retaining small closed island rings. Country/city names and la
 rankings come from the source; cities include capitals and scalerank 0–4 places.
 Geographic labels describe the basemap and do not imply precise router locations.
 Boundaries follow Natural Earth's source dataset and are illustrative.
+
+`world-labels.json` contains the same country names, locations and ranks as
+`world-detail.json`, without polygon coordinates, so the overview can label countries
+without loading detailed geometry. Both are emitted by the same generator.

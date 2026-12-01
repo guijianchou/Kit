@@ -14,6 +14,7 @@ using Kit.Settings.UI.Library;
 using Kit.Settings.UI.Services;
 using Kit.Settings.UI.ViewModels;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -43,6 +44,7 @@ namespace Kit.Settings.UI.Views
             _settingsWindow = App.GetSettingsWindow();
             _settingsWindow.Closed += OnSettingsWindowClosed;
             _settingsWindow.Activated += OnSettingsWindowActivated;
+            _settingsWindow.AppWindow.Changed += OnSettingsWindowChanged;
             Loaded += OnUDPtestLoaded;
             Unloaded += OnUDPtestUnloaded;
 
@@ -63,7 +65,7 @@ namespace Kit.Settings.UI.Views
             ActualThemeChanged += OnUDPtestActualThemeChanged;
             RefreshEnabledState();
             ApplyCurrentTheme();
-            ViewModel.SetPageActive(true);
+            UpdatePageActivity();
         }
 
         private void OnUDPtestUnloaded(object sender, RoutedEventArgs e)
@@ -113,6 +115,7 @@ namespace Kit.Settings.UI.Views
 
             _settingsWindow.Closed -= OnSettingsWindowClosed;
             _settingsWindow.Activated -= OnSettingsWindowActivated;
+            _settingsWindow.AppWindow.Changed -= OnSettingsWindowChanged;
             ActualThemeChanged -= OnUDPtestActualThemeChanged;
             ViewModel.HealthChartNeedsRedraw -= OnHealthChartNeedsRedraw;
             TypographyResources.TypographyChanged -= OnTypographyChanged;
@@ -121,10 +124,16 @@ namespace Kit.Settings.UI.Views
 
         private void OnSettingsWindowActivated(object sender, WindowActivatedEventArgs args)
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated && IsLoaded)
-            {
-                ViewModel.SetPageActive(true);
-            }
+            UpdatePageActivity();
+        }
+
+        private void OnSettingsWindowChanged(AppWindow sender, AppWindowChangedEventArgs args) => UpdatePageActivity();
+
+        private void UpdatePageActivity()
+        {
+            bool visible = _settingsWindow.AppWindow.IsVisible &&
+                _settingsWindow.AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+            ViewModel.SetPageActive(IsLoaded && visible);
         }
 
         public void RefreshEnabledState()

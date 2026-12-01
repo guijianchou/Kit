@@ -22,7 +22,8 @@ public sealed partial class AIHubPageViewModel
 {
     // Both entry points use the same shared engine. Delegates allow the UI harness to
     // exercise collection-to-analysis transitions without a real model or credentials.
-    private Func<bool> _auditAiAvailable = () => AiHubAuditAnalysisService.IsAvailable;
+    private bool _auditAiCanAttempt;
+    private Func<bool> _auditAiAvailable;
     private Func<IReadOnlyList<SecurityEvent>, IProgress<AiTaskProgress>, IProgress<AiHubAuditAnalysisService.AuditAnalysisResult>,
         AuditAnalysisCache, AiHubAuditAnalysisService.AuditAnalysisRetryState, CancellationToken, Task<AiHubAuditAnalysisService.AuditAnalysisResult>> _analyzeAuditEvents =
         (events, progress, partial, cache, retry, token) => AiHubAuditAnalysisService.AnalyzeEventsAsync(events, progress, partial, cache, false, retry, token);

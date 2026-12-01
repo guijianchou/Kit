@@ -123,6 +123,7 @@ internal static class WingetPageSmoke
             Require(GetField<CancellationTokenSource>(vm, "pageLifetime") == null, "Enabled synthetic fixture must remain inactive.");
             await VerifySyntheticLifecycleIsolation(page);
             await VerifyConnectionTimeoutRecovery(general, module);
+            await VerifyRapidReadinessReentry(general, module);
             await VerifyWorkspaceState(page);
             await VerifyCollapsibleFilters(page);
             await VerifyLayouts(page, general);
@@ -306,6 +307,88 @@ internal static class WingetPageSmoke
         }
         finally
         {
+            vm.Dispose();
+            general.SettingsConfig.Enabled.Winget = originallyEnabled;
+        }
+    }
+
+    private static async Task VerifyRapidReadinessReentry(SettingsRepository<GeneralSettings> general, SettingsRepository<WingetSettings> module)
+    {
+        EnsureNoWorker();
+        bool originallyEnabled = general.SettingsConfig.Enabled.Winget;
+        int settingsMessages = 0;
+        int requests = 0;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new WingetViewModel(general, module, _ => ++settingsMessages);
+        string moduleKey = "WingetReentry_" + Guid.NewGuid().ToString("N");
+        var refreshed = Snapshot() with { Availability = Available with { Version = "reentered" } };
+        await using var server = new KitServicePipeServer(moduleKey, async (request, token) =>
+        {
+            Require(request.Command == "get-status" && request.PayloadJson == null, "Reentry may only read its isolated service snapshot.");
+            if (Interlocked.Increment(ref requests) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+                return KitPipeResponse.Ok(JsonSerializer.Serialize(new WingetServiceStatus
+                {
+                    IsBusy = true, OperationKind = "detect", Phase = "Detecting",
+                }, WingetServiceJsonContext.Default.WingetServiceStatus));
+            }
+
+            return KitPipeResponse.Ok(JsonSerializer.Serialize(refreshed, WingetServiceJsonContext.Default.WingetServiceStatus));
+        });
+        async Task WaitFor(Func<bool> condition)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!condition())
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+        }
+
+        try
+        {
+            typeof(WingetViewModel).GetField("client", PrivateInstance).SetValue(vm, new KitServicePipeClient(moduleKey, Environment.ProcessPath));
+            server.Start();
+            general.SettingsConfig.Enabled.Winget = true;
+            Apply(vm, Snapshot() with { Availability = Available with { Version = null } });
+            var row = vm.Packages[0];
+            vm.SearchQuery = "retained query";
+            vm.SetPageActive(true);
+            var timer = GetField<DispatcherTimer>(vm, "timer");
+            timer.Stop();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Require(GetField<bool>(vm, "polling"), "Old page read must still be in flight.");
+
+            // Return before the cancelled request can execute its UI continuation.
+            // Stop the timer so it cannot rescue a lost immediate activation read.
+            vm.SetPageActive(false);
+            vm.SetPageActive(true);
+            timer.Stop();
+            Require(vm.StatusText == WingetViewModel.L("Ready") && vm.VersionText == WingetViewModel.L("VersionUnknown") && !vm.HasError,
+                "Returning must retain real readiness, including an unknown optional version, while revalidating status.");
+            release.TrySetResult();
+            await WaitFor(() => !GetField<bool>(vm, "polling") && vm.VersionText == "WinGet reentered");
+            Require(requests == 2 && !timer.IsEnabled && !vm.HasError, "The cancelled read must immediately hand off to one replacement read without a timer tick or stale detection publication.");
+            Require(ReferenceEquals(row, vm.Packages[0]) && vm.SearchQuery == "retained query", "Readiness refresh must preserve package row identity and the user's query.");
+
+            for (int visit = 0; visit < 3; visit++)
+            {
+                vm.SetPageActive(false);
+                vm.SetPageActive(true);
+                timer.Stop();
+                Require(vm.StatusText == WingetViewModel.L("Ready") && vm.VersionText == "WinGet reentered", "Warm reentry must not revert to detection text.");
+                await WaitFor(() => !GetField<bool>(vm, "polling"));
+            }
+
+            Require(requests == 5 && settingsMessages == 0, "Repeated activation must only read status, without triggering package refresh or settings writes.");
+            EnsureNoWorker();
+            Log("Readiness rapid reentry, cancelled-read handoff, retained rows/query, and no timer rescue PASS");
+        }
+        finally
+        {
+            release.TrySetResult();
             vm.Dispose();
             general.SettingsConfig.Enabled.Winget = originallyEnabled;
         }
@@ -1070,6 +1153,16 @@ internal static class WingetPageSmoke
             foreach (ElementTheme theme in new[] { ElementTheme.Light, ElementTheme.Dark })
             {
                 page.RequestedTheme = theme;
+                Apply(vm, new WingetServiceStatus { IsBusy = true, OperationKind = "detect", Phase = "Detecting" });
+                await Settle();
+                Require(vm.StatusText == WingetViewModel.L("Phase_Detecting") && vm.VersionText == WingetViewModel.L("DetectionPending") &&
+                    vm.ReadinessTone == "Accent" && !vm.HasError && ReferenceEquals(readinessBadge.Style, page.BadgeStyle("Accent")),
+                    "An unfinished real detection must show progress instead of a false unavailability warning.");
+                Apply(vm, Snapshot() with { Availability = Available with { Version = null } });
+                await Settle();
+                Require(vm.StatusText == WingetViewModel.L("Ready") && vm.VersionText == WingetViewModel.L("VersionUnknown") &&
+                    vm.VersionText != WingetViewModel.L("DetectionPending") && Descendants(page).OfType<TextBlock>().Any(text => text.Text == vm.VersionText),
+                    "Successful COM detection with no CLI version must render version unknown, never permanent detection progress.");
                 Apply(vm, Snapshot());
                 await Settle();
                 Require(vm.ReadinessTone == "Success" && ReferenceEquals(readinessBadge.Style, page.BadgeStyle("Success")) && readinessGlyph.Glyph == vm.ReadinessGlyph,
@@ -1079,6 +1172,12 @@ internal static class WingetPageSmoke
                 await Settle();
                 Require(vm.ReadinessTone == "Warning" && ReferenceEquals(readinessBadge.Style, page.BadgeStyle("Warning")),
                     "Unavailable WinGet must replace the ready badge with a warning.");
+                Require(vm.VersionText == WingetViewModel.L("Unavailable") && vm.HasError, "Failed detection must remain visible and must not be disguised as loading.");
+
+                Apply(vm, new WingetServiceStatus { Phase = "Failed", LastResult = new WingetServiceOperationResult("detection-failure", "detect", false, "Fixture detection failure") });
+                await Settle();
+                Require(vm.StatusText == WingetViewModel.L("Unavailable") && vm.VersionText == WingetViewModel.L("Unavailable") && vm.HasError,
+                    "A detector exception without an availability snapshot must stop the detection indicator and retain its error.");
 
                 var item = new WingetQueueItem("fixture-presentation", NormalPackage, "upgrade", "Running", "Synthetic progress");
                 Apply(vm, Snapshot() with { IsBusy = true, OperationKind = "queue", Phase = "WaitingForInstaller", Queue = new[] { item } });

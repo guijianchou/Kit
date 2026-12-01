@@ -313,8 +313,10 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
     private readonly NetMapSession session = new();
     private NetMapOptions options;
     private NetMapSnapshot snapshot = NetMapSnapshot.Empty;
-    private bool pageActive;
-    private bool disposed;
+    private NetMapSnapshot presentedSnapshot = NetMapSnapshot.Empty;
+    private int snapshotPublicationQueued;
+    private volatile bool pageActive;
+    private volatile bool disposed;
     private string message = string.Empty;
     private string? messageResourceKey;
     private string messageSuffix = string.Empty;
@@ -361,7 +363,9 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
 
     public event Action? MapChanged;
 
-    public NetMapSnapshot Snapshot => snapshot;
+    public NetMapSnapshot Snapshot => session.Current;
+
+    internal NetMapSnapshot PresentedSnapshot => presentedSnapshot;
 
     public NetMapCard Direct => new("Direct", snapshot.Direct, snapshot.Running);
 
@@ -622,7 +626,9 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
                 }
                 else if (chinese)
                 {
-                    string? name = WorldMap.Countries.FirstOrDefault(country => country.Code == code)?.ChineseName;
+                    // Map preparation refreshes the displayed locations when the
+                    // shared data is ready; a binding getter must never parse it.
+                    string? name = WorldMap.FindLoadedCountry(code)?.ChineseName;
                     countryName = string.IsNullOrEmpty(name) ? code : name;
                 }
                 else
@@ -916,10 +922,19 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
 
     public void SetPageActive(bool active)
     {
+        if (disposed || pageActive == active)
+        {
+            return;
+        }
+
         pageActive = active;
         if (!active)
         {
             CancelDataUpdate();
+        }
+        else
+        {
+            QueueSnapshotPublication();
         }
     }
 
@@ -985,19 +1000,89 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
 
     private void OnGeneralChanged(GeneralSettings settings) => dispatcher.TryEnqueue(RefreshEnabledState);
 
-    private void OnSnapshot(NetMapSnapshot value) => dispatcher.TryEnqueue(() =>
+    private void OnSnapshot(NetMapSnapshot value)
     {
-        // A queued callback may belong to an already stopped/replaced session.
+        // The session owns the latest immutable result even while its page is
+        // hidden. Do not let a delayed event overwrite a newer session result.
         if (!disposed && ReferenceEquals(value, session.Current))
         {
-            ApplySnapshot(value);
+            if (NeedsSnapshotPublication(value))
+            {
+                QueueSnapshotPublication();
+            }
         }
-    });
+    }
+
+    private bool NeedsSnapshotPublication(NetMapSnapshot value)
+    {
+        var applied = Volatile.Read(ref snapshot);
+        return pageActive || value.Generation != applied.Generation || value.Running != applied.Running;
+    }
+
+    private void QueueSnapshotPublication()
+    {
+        if (disposed || Interlocked.CompareExchange(ref snapshotPublicationQueued, 1, 0) != 0)
+        {
+            return;
+        }
+
+        if (!dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            var value = session.Current;
+            try
+            {
+                if (!disposed)
+                {
+                    ApplySnapshot(value);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref snapshotPublicationQueued, 0);
+                var latest = session.Current;
+                if (!disposed && !ReferenceEquals(value, latest) && NeedsSnapshotPublication(latest))
+                {
+                    QueueSnapshotPublication();
+                }
+            }
+        }))
+        {
+            Interlocked.Exchange(ref snapshotPublicationQueued, 0);
+        }
+    }
 
     private void ApplySnapshot(NetMapSnapshot value)
     {
-        var previous = snapshot;
-        snapshot = value;
+        var previousState = snapshot;
+        Volatile.Write(ref snapshot, value);
+        if (previousState.Generation != value.Generation)
+        {
+            bool interruptedAiCheck = isAiChecking;
+            CancelAiCheck();
+            if (interruptedAiCheck)
+            {
+                NotifyAiRouteChanged(previousState.Generation, value.Generation);
+            }
+
+            aiRoute = null;
+            aiRouteSummary = null;
+            aiRouteDetails = null;
+            NetMapAiService.DeleteLatestMtrSnapshot();
+            mtrSnapshotFileExists = false;
+            OnPropertyChanged(nameof(AiRoute));
+            OnPropertyChanged(nameof(AiRouteSummary));
+            OnPropertyChanged(nameof(AiRouteDetails));
+            OnPropertyChanged(nameof(Proxy));
+        }
+
+        ShellNavigationBadges.Current.IsNetMapDetecting = IsEnabled && value.Running;
+        if (!pageActive || ReferenceEquals(presentedSnapshot, value))
+        {
+            return;
+        }
+
+        var previous = presentedSnapshot;
+        presentedSnapshot = value;
         if (previous.Direct != value.Direct || previous.Running != value.Running)
         {
             OnPropertyChanged(nameof(Direct));
@@ -1009,7 +1094,6 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
         }
 
         OnPropertyChanged(nameof(IsDetectionOn));
-        ShellNavigationBadges.Current.IsNetMapDetecting = IsEnabled && value.Running;
         OnPropertyChanged(nameof(CanStart));
         OnPropertyChanged(nameof(CanAiCheck));
         OnPropertyChanged(nameof(RunStatus));
@@ -1028,23 +1112,7 @@ public sealed partial class NetMapViewModel : PageViewModelBase, ILiveLocalizabl
 
         if (previous.Generation != value.Generation)
         {
-            bool interruptedAiCheck = isAiChecking;
-            CancelAiCheck();
-            if (interruptedAiCheck)
-            {
-                NotifyAiRouteChanged(previous.Generation, value.Generation);
-            }
-
             Hops.Clear();
-            aiRoute = null;
-            aiRouteSummary = null;
-            aiRouteDetails = null;
-            NetMapAiService.DeleteLatestMtrSnapshot();
-            mtrSnapshotFileExists = false;
-            OnPropertyChanged(nameof(AiRoute));
-            OnPropertyChanged(nameof(AiRouteSummary));
-            OnPropertyChanged(nameof(AiRouteDetails));
-            OnPropertyChanged(nameof(Proxy));
         }
 
         for (int i = 0; i < value.Hops.Count; i++)

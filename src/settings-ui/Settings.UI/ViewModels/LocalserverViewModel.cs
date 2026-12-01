@@ -910,7 +910,7 @@ namespace Kit.Settings.UI.ViewModels
         public bool HasActiveServices => Lines.Any(row => row.Runner.ProcessId.HasValue || row.State.IsActive() || row.State.IsTransitional());
         public Visibility EmptyLinesVisibility => Lines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        public bool CanAddLine => IsEnabled && !IsCatalogBusy;
+        public bool CanAddLine => !_disposed && _loadedCatalog is not null && IsEnabled && !IsCatalogBusy;
         public bool CanStartAll => IsEnabled && !IsCatalogBusy && Lines.Any(l => l.State.CanStart());
         public bool CanStopAll => IsEnabled && !IsCatalogBusy && Lines.Any(l => l.State.CanStop());
         public bool CanRefreshTelemetry => IsEnabled && !IsCatalogBusy;
@@ -962,6 +962,7 @@ namespace Kit.Settings.UI.ViewModels
             if (!_isEnabled)
             {
                 _telemetryTimer.Stop();
+                CancelLogPresentation();
                 CancelEnvironmentCheck();
 
                 _ = StopAllLinesAsync();
@@ -1039,6 +1040,7 @@ namespace Kit.Settings.UI.ViewModels
         private readonly SecretStore _secretStore;
         private readonly DispatcherTimer _telemetryTimer = new();
         private readonly LocalserverLogSink _logSink;
+        private Task _catalogRecoveryTask = Task.CompletedTask;
         private CancellationTokenSource? _autoSaveCts;
         private bool _savePending;
         private TaskCompletionSource _catalogIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1134,6 +1136,11 @@ namespace Kit.Settings.UI.ViewModels
         private bool _isLogFollowEnabled = true;
         private long _lastRenderedLogSequence;
         private const int MaximumRenderedLines = 2000;
+        private const int LogBatchSize = 64;
+        private IReadOnlyList<LogLine>? _pendingLogLines;
+        private int _pendingLogIndex;
+        private long _logPresentationGeneration;
+        private bool _logRefreshQueued;
 
         public ObservableCollection<LogLineViewModel> LogLines { get; } = new();
 
@@ -1185,6 +1192,7 @@ namespace Kit.Settings.UI.ViewModels
 
         public void ClearLogs()
         {
+            CancelLogPresentation();
             SelectedLine?.Runner.Log.Clear();
             LogLines.Clear();
             UpdateLogSubtitle();
@@ -1212,6 +1220,7 @@ namespace Kit.Settings.UI.ViewModels
 
         public void ReplayLogsForSelectedLine()
         {
+            CancelLogPresentation();
             LogLines.Clear();
             _lastRenderedLogSequence = 0;
             RefreshLogPanel();
@@ -1224,34 +1233,73 @@ namespace Kit.Settings.UI.ViewModels
 
         private void RefreshLogPanel()
         {
-            if (_disposed || !_isPageActive || !_isLogPanelOpen || SelectedLine == null)
+            if (_disposed || !_isPageActive || !_isLogPanelOpen || SelectedLine == null || _logRefreshQueued)
             {
                 return;
             }
 
-            var snapshot = SelectedLine.Runner.Log.Snapshot(_lastRenderedLogSequence).TakeLast(MaximumRenderedLines).ToArray();
-            if (snapshot.Length == 0)
+            long generation = _logPresentationGeneration;
+            var selectedLine = SelectedLine;
+            _logRefreshQueued = true;
+            if (!Dispatcher.TryEnqueue(DispatcherQueuePriority.Low, ApplyBatch))
             {
-                return;
+                _logRefreshQueued = false;
             }
 
-            while (LogLines.Count + snapshot.Length > MaximumRenderedLines)
+            void ApplyBatch()
             {
-                LogLines.RemoveAt(0);
-            }
+                if (generation != _logPresentationGeneration)
+                {
+                    return;
+                }
 
-            foreach (var line in snapshot)
-            {
-                LogLines.Add(new LogLineViewModel(line));
-            }
+                if (_disposed || !_isPageActive || !_isLogPanelOpen || SelectedLine != selectedLine)
+                {
+                    CancelLogPresentation();
+                    return;
+                }
 
-            _lastRenderedLogSequence = snapshot[^1].Sequence;
-            UpdateLogSubtitle();
-            OnPropertyChanged(nameof(LogEmptyVisibility));
-            if (IsLogFollowEnabled)
-            {
-                LogScrollRequested?.Invoke();
+                _pendingLogLines ??= selectedLine.Runner.Log.SnapshotTail(_lastRenderedLogSequence, MaximumRenderedLines);
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                int count = 0;
+                while (_pendingLogIndex < _pendingLogLines.Count && count++ < LogBatchSize)
+                {
+                    if (LogLines.Count >= MaximumRenderedLines)
+                    {
+                        LogLines.RemoveAt(0);
+                    }
+
+                    var line = _pendingLogLines[_pendingLogIndex++];
+                    LogLines.Add(new LogLineViewModel(line));
+                    _lastRenderedLogSequence = line.Sequence;
+                    if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 2)
+                    {
+                        break;
+                    }
+                }
+
+                UpdateLogSubtitle();
+                OnPropertyChanged(nameof(LogEmptyVisibility));
+                if (IsLogFollowEnabled && count > 0)
+                {
+                    LogScrollRequested?.Invoke();
+                }
+
+                if (_pendingLogIndex < _pendingLogLines.Count && Dispatcher.TryEnqueue(DispatcherQueuePriority.Low, ApplyBatch))
+                {
+                    return;
+                }
+
+                CancelLogPresentation();
             }
+        }
+
+        private void CancelLogPresentation()
+        {
+            _logPresentationGeneration++;
+            _logRefreshQueued = false;
+            _pendingLogLines = null;
+            _pendingLogIndex = 0;
         }
 
         private void UpdateLogSubtitle()
@@ -1475,6 +1523,7 @@ namespace Kit.Settings.UI.ViewModels
             else
             {
                 _telemetryTimer.Stop();
+                CancelLogPresentation();
                 CancelEnvironmentCheck(invalidateCompletedResult: false);
             }
         }
@@ -1483,7 +1532,7 @@ namespace Kit.Settings.UI.ViewModels
         {
             try
             {
-                _secretStore.Load();
+                await Task.Run(_secretStore.Load);
                 _hubSettings = await _hubSettingsStore.LoadAsync();
                 if (_disposed)
                 {
@@ -1491,7 +1540,7 @@ namespace Kit.Settings.UI.ViewModels
                 }
 
                 await LoadLinesAsync();
-                _isInitialized = true;
+                _isInitialized = _loadedCatalog is not null;
                 ApplyPageActivity();
             }
             catch (Exception ex)
@@ -1499,6 +1548,37 @@ namespace Kit.Settings.UI.ViewModels
                 Logger.LogError($"[LocalserverViewModel] Initialization error: {ex.GetType().Name}");
                 ShowError("Localserver_InitializationFailed");
             }
+            finally
+            {
+                if (!_disposed)
+                {
+                    NotifyCatalogState();
+                }
+            }
+        }
+
+        public async Task RefreshAsync()
+        {
+            await _initializationTask;
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_loadedCatalog is null)
+            {
+                // The existing Refresh action also retries a failed first load.
+                // Repeated clicks share one retry; editing stays gated until it succeeds.
+                if (_catalogRecoveryTask.IsCompleted)
+                {
+                    _catalogRecoveryTask = InitializeAsync();
+                }
+
+                await _catalogRecoveryTask;
+                return;
+            }
+
+            await RefreshTelemetryAsync();
         }
 
         public async Task LoadLinesAsync()
@@ -1788,7 +1868,7 @@ namespace Kit.Settings.UI.ViewModels
 
         public void AddNewLine()
         {
-            if (_disposed || IsCatalogBusy)
+            if (!CanAddLine)
             {
                 return;
             }
@@ -2398,6 +2478,7 @@ namespace Kit.Settings.UI.ViewModels
             try
             {
                 await _initializationTask.ConfigureAwait(false);
+                await _catalogRecoveryTask.ConfigureAwait(false);
             }
             finally
             {
@@ -2421,6 +2502,7 @@ namespace Kit.Settings.UI.ViewModels
                 _autoSaveCts?.Dispose();
                 _telemetryTimer.Stop();
                 _telemetryTimer.Tick -= OnTelemetryTimerTick;
+                CancelLogPresentation();
                 foreach (var line in Lines)
                 {
                     line.Runner.LogAppended -= OnRunnerLogAppended;

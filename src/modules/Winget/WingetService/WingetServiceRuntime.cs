@@ -13,6 +13,7 @@ namespace Kit.WingetService;
 internal sealed partial class WingetServiceRuntime : IAsyncDisposable
 {
     private const int MaximumOutputCharacters = 16 * 1024;
+    internal static readonly TimeSpan AvailabilityLifetime = TimeSpan.FromMinutes(5);
     private readonly object _gate = new();
     private readonly object _stateWriteGate = new();
     private readonly IWingetClient _client;
@@ -26,6 +27,7 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
     private WingetServiceStatus _status = new();
     private Task? _activeTask;
     private CancellationTokenSource? _operationCancellation;
+    private DateTimeOffset? _availabilityDetectedUtc;
     private bool _stopping;
 
     internal WingetServiceRuntime(IWingetClient client, string dataDirectory, IWingetUpdateNotifier notifier, Func<DateTimeOffset>? utcNow = null)
@@ -381,7 +383,7 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
 
             if (command is "detect" or "check")
             {
-                var availability = await _client.DetectAsync(token).ConfigureAwait(false);
+                var availability = await GetAvailabilityAsync(token).ConfigureAwait(false);
                 lock (_gate)
                 {
                     _status = _status with { Availability = availability, Phase = command == "check" ? "Checking" : "Completed" };
@@ -532,6 +534,11 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
             Logger.LogInfo($"[Winget] operation={operationId}; kind={command}; stage=complete; elapsedMs={elapsed.ElapsedMilliseconds}; succeeded={result?.Succeeded == true}; cancelled={token.IsCancellationRequested}");
             lock (_gate)
             {
+                if (result?.Succeeded != true)
+                {
+                    _availabilityDetectedUtc = null;
+                }
+
                 // A completed, cancelled, or interrupted installer may have changed
                 // installed state. Only a fresh read-only check clears the marker.
                 _status = _status with
@@ -554,6 +561,41 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
             {
                 Tick();
             }
+        }
+    }
+
+    private async Task<WingetAvailability> GetAvailabilityAsync(CancellationToken token)
+    {
+        lock (_gate)
+        {
+            // Readiness belongs to the service lifetime, not to a settings page.
+            // Never persist it across restarts or reuse failed/expired detection.
+            if (_availabilityDetectedUtc is { } detected && _status.Availability is { IsAvailable: true } available)
+            {
+                var age = _utcNow() - detected;
+                if (age >= TimeSpan.Zero && age < AvailabilityLifetime)
+                {
+                    token.ThrowIfCancellationRequested();
+                    return available;
+                }
+            }
+        }
+
+        var refreshed = await _client.DetectAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            _availabilityDetectedUtc = refreshed.IsAvailable ? _utcNow() : null;
+        }
+
+        return refreshed;
+    }
+
+    private void InvalidateAvailability()
+    {
+        lock (_gate)
+        {
+            _availabilityDetectedUtc = null;
         }
     }
 

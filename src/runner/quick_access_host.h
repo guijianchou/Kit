@@ -8,6 +8,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <string>
 
 namespace QuickAccessHost::detail
 {
@@ -117,6 +118,7 @@ namespace QuickAccessHost::detail
 
 namespace QuickAccessHost
 {
+    void acknowledge_settings_open(const std::wstring& id);
     // Queues startup on the owned lifecycle worker.
     void start();
     // Queues a launch/show request without blocking the caller on process startup.

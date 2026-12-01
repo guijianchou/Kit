@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Kit.Settings.UI.Helpers;
 using ManagedCommon;
 using Microsoft.UI.Xaml;
@@ -21,10 +22,13 @@ public sealed class RuntimeLocalization : DependencyObject
 {
     private static readonly List<WeakReference<DependencyObject>> Targets = new();
     private static readonly Dictionary<string, List<KeyValuePair<string, string>>> Values = new(StringComparer.Ordinal);
+    private static readonly ConditionalWeakTable<DependencyObject, TargetState> States = new();
+    private static readonly Dictionary<(Type Type, string Name), PropertyInfo> Properties = new();
     private static readonly string SystemLanguage = CultureInfo.CurrentUICulture.Name;
     private static ResourceManager manager;
     private static ResourceContext context;
     private static ResourceMap resources;
+    private static long languageVersion;
 
     public static readonly DependencyProperty UidProperty = DependencyProperty.RegisterAttached(
         "Uid", typeof(string), typeof(RuntimeLocalization), new PropertyMetadata(string.Empty, OnUidChanged));
@@ -59,6 +63,7 @@ public sealed class RuntimeLocalization : DependencyObject
         context.QualifierValues["Language"] = EffectiveLanguage;
         resources = manager.MainResourceMap.GetSubtree("Resources");
         Values.Clear();
+        languageVersion++;
     }
 
     internal static void ApplyLanguage(string language)
@@ -81,8 +86,11 @@ public sealed class RuntimeLocalization : DependencyObject
 
     private static void OnUidChanged(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
-        if (string.IsNullOrEmpty((string)args.OldValue))
+        var state = States.GetValue(target, _ => new TargetState());
+        state.Version = -1;
+        if (!state.Registered)
         {
+            state.Registered = true;
             Targets.Add(new WeakReference<DependencyObject>(target));
             if (target is FrameworkElement element)
             {
@@ -93,12 +101,29 @@ public sealed class RuntimeLocalization : DependencyObject
         Apply(target);
     }
 
-    private static void OnElementLoaded(object sender, RoutedEventArgs args) => Apply((DependencyObject)sender);
+    private static void OnElementLoaded(object sender, RoutedEventArgs args)
+    {
+        var target = (DependencyObject)sender;
+        var state = States.GetValue(target, _ => new TargetState());
 
-    internal static void Apply(DependencyObject target)
+        // XAML setters/bindings may overwrite the early Uid callback. Reapply once
+        // after construction, then keep cached-page reloads free of property work.
+        Apply(target, force: !state.Loaded);
+        state.Loaded = resources != null;
+    }
+
+    internal static void Apply(DependencyObject target) => Apply(target, force: false);
+
+    private static void Apply(DependencyObject target, bool force)
     {
         string uid = GetUid(target);
         if (resources == null || string.IsNullOrEmpty(uid))
+        {
+            return;
+        }
+
+        var state = States.GetValue(target, _ => new TargetState());
+        if (!force && state.Version == languageVersion && state.Uid == uid)
         {
             return;
         }
@@ -137,6 +162,9 @@ public sealed class RuntimeLocalization : DependencyObject
                 Logger.LogError($"Could not refresh localized property {uid}/{property.Key}.", ex);
             }
         }
+
+        state.Version = languageVersion;
+        state.Uid = uid;
     }
 
     private static void SetLocalizedProperty(DependencyObject target, string name, string text)
@@ -160,7 +188,13 @@ public sealed class RuntimeLocalization : DependencyObject
                 return;
         }
 
-        var property = target.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+        var key = (target.GetType(), name);
+        if (!Properties.TryGetValue(key, out var property))
+        {
+            property = key.Item1.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+            Properties[key] = property;
+        }
+
         if (property?.CanWrite != true)
         {
             return;
@@ -172,5 +206,16 @@ public sealed class RuntimeLocalization : DependencyObject
         {
             property.SetValue(target, value);
         }
+    }
+
+    private sealed class TargetState
+    {
+        public bool Registered { get; set; }
+
+        public bool Loaded { get; set; }
+
+        public long Version { get; set; } = -1;
+
+        public string Uid { get; set; }
     }
 }

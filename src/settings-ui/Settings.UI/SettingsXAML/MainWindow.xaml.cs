@@ -27,11 +27,22 @@ namespace Kit.Settings.UI
     {
         private bool _closePending;
         private bool _closeApproved;
+        private bool _shutdownCloseRequested;
         private DispatcherTimer _placementDebounceTimer;
 
         internal Func<Task<bool>> FlushPendingSettingsAsync { get; set; }
 
         internal Func<bool> KeepAliveForBackgroundWork { get; set; }
+
+        // Runner owns this resident window. Standalone/debug harnesses retain the
+        // normal close-to-exit behavior; Runner shutdown always overrides residency.
+        internal bool RetainForTray { get; set; } = App.PowerToysPID > 0;
+
+        internal void CloseForShutdown()
+        {
+            _shutdownCloseRequested = true;
+            Close();
+        }
 
         public MainWindow(bool createHidden = false)
         {
@@ -291,7 +302,7 @@ namespace Kit.Settings.UI
             var hWnd = WindowNative.GetWindowHandle(this);
             WindowHelper.SerializePlacement(hWnd);
 
-            if (KeepAliveForBackgroundWork?.Invoke() != true)
+            if (_shutdownCloseRequested || (!RetainForTray && KeepAliveForBackgroundWork?.Invoke() != true))
             {
                 AppearanceService.Detach(this);
                 this.AppWindow.Changed -= OnAppWindowChanged;

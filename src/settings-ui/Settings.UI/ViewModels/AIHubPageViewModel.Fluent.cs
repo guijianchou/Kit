@@ -176,6 +176,11 @@ public sealed partial class AIHubPageViewModel
 
     private void RefreshAuditSummary()
     {
+        if (_presentation.Defer(AIHubPresentationPart.Audit, () => RebuildSections()))
+        {
+            return;
+        }
+
         var summary = _auditOverviewSnapshot is null ? AuditSummary.From(AllIssues) : AuditSummary.From(_auditOverviewSnapshot);
         _auditOverview = summary;
         AuditTotals = "AIHub_AuditTotals".FormatLocalized("{0} categories · {1} findings · {2} high / {3} medium / {4} low",
@@ -655,9 +660,8 @@ public sealed partial class AIHubPageViewModel
         OnPropertyChanged(nameof(CanConfigureAudit));
     }
 
-    private void RebuildOverviewFindings()
+    private void RebuildOverviewFindings(IReadOnlyList<AuditIssueEnhanced> ordered)
     {
-        var ordered = AuditRiskPolicy.OrderFindings(FilteredIssues).ToList();
         OverviewFindings.Clear();
         foreach (var issue in ordered)
         {
@@ -676,6 +680,11 @@ public sealed partial class AIHubPageViewModel
 
     private void RebuildRelatedEvidence()
     {
+        if (_presentation.Defer(AIHubPresentationPart.RelatedEvidence, RebuildRelatedEvidence))
+        {
+            return;
+        }
+
         // The AI report refers to the complete audit snapshot. List filters must
         // neither replace its evidence with unrelated findings nor hide a match.
         var related = (HasAiReport

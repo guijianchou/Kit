@@ -83,10 +83,19 @@ public sealed partial class AIHubPageViewModel
         }
 
         _lastDiagnosticInventory = report;
-        Inventory.Apply(report);
+        PresentInventoryReport(report);
         IsInventoryScanning = false;
         InventoryStatusText = "AIHub_Inventory_StatusComplete".GetLocalizedOrFallback("Storage analysis complete.");
         OnPropertyChanged(nameof(HasInventory));
+    }
+
+    private void PresentInventoryReport(OptimizationInventoryReport report)
+    {
+        if (!_presentation.Defer(AIHubPresentationPart.Inventory, () => PresentInventoryReport(report)))
+        {
+            Inventory.Apply(report);
+            OnPropertyChanged(nameof(HasInventory));
+        }
     }
 
     private void RunStorageInventory() => _ = RunStorageInventoryAsync(_inventoryService.ScanAsync);

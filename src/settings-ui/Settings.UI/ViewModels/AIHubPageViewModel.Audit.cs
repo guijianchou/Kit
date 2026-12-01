@@ -56,7 +56,6 @@ public sealed partial class AIHubPageViewModel
 
         bool needsEventCollection = events.Count == 0 && !continueScan;
         var snapshot = _auditOverviewSnapshot;
-        List<AuditIssueEnhanced> initialRuleIssues = needsEventCollection ? [] : RunRuleBasedAuditAnalysis(events);
 
         Logger.LogInfo(
             $"AI deep analysis started: mode={(needsEventCollection ? "recollect-snapshot" : "cached-events")}, " +
@@ -73,7 +72,7 @@ public sealed partial class AIHubPageViewModel
         if (!_retainingAiReport)
         {
             _fluentAiReportPartial = false;
-            _aiReportFindings.Clear();
+            ReplaceAiReportFindings(() => []);
             HasAiReport = false;
             AiReportSummaryText = AiReportMetaText = string.Empty;
         }
@@ -149,14 +148,41 @@ public sealed partial class AIHubPageViewModel
                 ApplyAuditAiProgress(update);
             }
         }, token));
-        List<AuditIssueEnhanced> ruleIssues = initialRuleIssues;
+        List<AuditIssueEnhanced> ruleIssues = [];
         List<string> recollectedSkippedChannels = null;
         List<string> recollectedLimitedChannels = null;
+        bool fullScan = _fullScanLogContext is not null;
 
         _ = Task.Run(async () =>
         {
+            var partialPublication = new AIHubLatestDispatch<PreparedAuditAnalysis>(EnqueueOnUI, prepared =>
+            {
+                if (IsCurrent() && IsAiAnalyzing && prepared.Result.ValidatedBatchCount > publishedBatches)
+                {
+                    publishedBatches = prepared.Result.ValidatedBatchCount;
+                    ApplyPreparedAiAnalysis(prepared, ruleIssues.Count, events, snapshot, interim: true);
+                }
+            });
+            var partialResults = new AIHubLatestProgress<AiHubAuditAnalysisService.AuditAnalysisResult>(result =>
+            {
+                try
+                {
+                    var prepared = PrepareAiAnalysis(result, ruleIssues, events, interim: true, fullScan);
+                    partialPublication.Publish(prepared);
+                }
+                catch (Exception exception)
+                {
+                    Logger.LogError("Failed to prepare an AI Hub partial result", exception);
+                }
+            }, result => result.ValidatedBatchCount);
+
             try
             {
+                if (!needsEventCollection)
+                {
+                    ruleIssues = RunRuleBasedAuditAnalysis(events);
+                }
+
                 if (needsEventCollection)
                 {
                     DateTime windowTo = snapshot?.ScanEnd?.ToUniversalTime() ?? DateTime.UtcNow;
@@ -234,24 +260,17 @@ public sealed partial class AIHubPageViewModel
                     }, token);
                 }
 
-                var partialResults = new Progress<AiHubAuditAnalysisService.AuditAnalysisResult>(result => EnqueueOnUI(() =>
-                {
-                    if (IsCurrent() && IsAiAnalyzing && result.ValidatedBatchCount > publishedBatches)
-                    {
-                        publishedBatches = result.ValidatedBatchCount;
-                        ApplyAiAnalysis(result, ruleIssues, events, snapshot, interim: true);
-                    }
-                }, token));
-
                 var result = await _analyzeAuditEvents(events, progress, partialResults, _incrementalAiCache, _auditRetryState, token).ConfigureAwait(false);
+                await partialResults.DrainAsync().ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
+                var prepared = PrepareAiAnalysis(result, ruleIssues, events, interim: false, fullScan);
                 EnqueueOnUI(() =>
                 {
                     if (!IsCurrent())
                     {
                         return;
                     }
-                    ApplyAiAnalysis(result, ruleIssues, events, snapshot, interim: false);
+                    ApplyPreparedAiAnalysis(prepared, ruleIssues.Count, events, snapshot, interim: false);
                     FinishFullScanAnalysis(snapshot, _lastAuditAnalysisAttempt is "failed" or "partial" ? _lastAuditAnalysisAttempt : "ok");
                     if (needsEventCollection && result.Issues is not null && !result.IsPartial && snapshot is not null)
                     {
@@ -266,6 +285,7 @@ public sealed partial class AIHubPageViewModel
             }
             catch (OperationCanceledException)
             {
+                await partialResults.DrainAsync().ConfigureAwait(false);
                 EnqueueOnUI(() =>
                 {
                     if (!IsCurrent())
@@ -277,6 +297,7 @@ public sealed partial class AIHubPageViewModel
             }
             catch (Exception ex)
             {
+                await partialResults.DrainAsync().ConfigureAwait(false);
                 Logger.LogError($"AI analysis failed: type={ex.GetType().Name}, hresult=0x{ex.HResult:X8}");
                 EnqueueOnUI(() =>
                 {
@@ -359,6 +380,11 @@ public sealed partial class AIHubPageViewModel
 
     private void RebuildSections(bool expandMatches = false)
     {
+        if (_presentation.Defer(AIHubPresentationPart.Audit, () => RebuildSections(expandMatches)))
+        {
+            return;
+        }
+
         RefreshAuditSummary();
         var previousState = FindingSections.ToDictionary(section => section.Name, section => section.IsExpanded);
 
@@ -391,8 +417,12 @@ public sealed partial class AIHubPageViewModel
             }
         }
 
+        // Reuse the prepared order across priority, category and overview lists.
+        var visibleSet = visibleIssues.ToHashSet();
+        var orderedVisible = OrderedAuditIssues.Where(visibleSet.Contains).ToArray();
+
         // 4. Group by CategoryLabel
-        var groups = visibleIssues
+        var groups = orderedVisible
             .GroupBy(issue => issue.CategoryLabel)
             .OrderByDescending(group => group.Any(i => i.ObservedEventLevel == 1))
             .ThenByDescending(group => group.Count(i => i.IsHigh))
@@ -403,7 +433,7 @@ public sealed partial class AIHubPageViewModel
         var sections = new List<FindingSection>();
         foreach (var group in groups)
         {
-            var issues = AuditRiskPolicy.OrderFindings(group).ToList();
+            var issues = group.ToList();
 
             bool expanded = expandMatches || (previousState.TryGetValue(group.Key, out bool wasExpanded) ? wasExpanded : true);
             sections.Add(new FindingSection(group.Key, issues, expanded));
@@ -417,7 +447,7 @@ public sealed partial class AIHubPageViewModel
 
         // 5. Priority findings (top 3)
         PriorityFindings.Clear();
-        foreach (var item in AuditRiskPolicy.OrderFindings(visibleIssues).Take(3))
+        foreach (var item in orderedVisible.Take(3))
         {
             PriorityFindings.Add(item);
         }
@@ -429,7 +459,7 @@ public sealed partial class AIHubPageViewModel
             FilteredIssues.Add(item);
         }
 
-        RebuildOverviewFindings();
+        RebuildOverviewFindings(orderedVisible);
 
         // Notify properties
         OnPropertyChanged(nameof(CanRunDeepAnalysis));
@@ -471,7 +501,8 @@ public sealed partial class AIHubPageViewModel
         {
             try
             {
-                var historyList = await ReadAuditHistoryAfterWritesAsync(pendingWrites, _auditHistoryStorage.LoadHistoryAsync).ConfigureAwait(false);
+                var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
+                var historyList = await ReadAuditHistoryAfterWritesAsync(pendingWrites, storage.LoadHistoryAsync).ConfigureAwait(false);
                 AuditHistoryStatistics statistics = AuditHistoryStatistics.From(historyList);
                 EnqueueOnUI(() =>
                 {
@@ -490,7 +521,7 @@ public sealed partial class AIHubPageViewModel
                     }
                     if (history != null)
                     {
-                        ApplyHistoricalAudit(history);
+                        ApplyHistoricalAuditDeferred(history);
                         _auditHistoricalSelection = false;
                         RefreshAuditActions();
                     }
@@ -508,6 +539,20 @@ public sealed partial class AIHubPageViewModel
         });
     }
 
+    private void ApplyHistoricalAuditDeferred(AuditResult history)
+    {
+        bool active = IsPresentationActive;
+        SetPresentationActive(false);
+        try
+        {
+            ApplyHistoricalAudit(history);
+        }
+        finally
+        {
+            SetPresentationActive(active);
+        }
+    }
+
     private void ApplyHistoricalAudit(AuditResult history)
     {
         ClearAuditSnapshot();
@@ -522,11 +567,7 @@ public sealed partial class AIHubPageViewModel
             _auditDetailedPercent = null;
             AuditPhase = ScanPhase.SelectingTargets;
         }
-        AllIssues.Clear();
-        foreach (var issue in history.Findings)
-        {
-            AllIssues.Add(issue);
-        }
+        _allIssues.ReplaceWith(history.Findings);
 
         _hasAuditResult = true;
         HealthScore = history.HealthScore;
@@ -601,7 +642,7 @@ public sealed partial class AIHubPageViewModel
         _auditIncomplete = false;
         _auditWasDeepAnalysis = false;
         _fluentAiReportPartial = false;
-        _aiReportFindings.Clear();
+        ReplaceAiReportFindings(() => []);
         HasAiReport = false;
         AiReportSummaryText = string.Empty;
         AiReportMetaText = string.Empty;
@@ -631,7 +672,8 @@ public sealed partial class AIHubPageViewModel
         var auditAtLoad = _auditCts;
         try
         {
-            var historyList = await ReadAuditHistoryAfterWritesAsync(_auditHistoryWriteTask, _auditHistoryStorage.LoadHistoryAsync).ConfigureAwait(false);
+            var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
+            var historyList = await ReadAuditHistoryAfterWritesAsync(_auditHistoryWriteTask, storage.LoadHistoryAsync).ConfigureAwait(false);
             var match = historyList
                 .Where(h => h.Timestamp.ToLocalTime().Date == localDate)
                 .OrderByDescending(h => h.Timestamp)
@@ -647,7 +689,7 @@ public sealed partial class AIHubPageViewModel
 
                 if (match != null)
                 {
-                    ApplyHistoricalAudit(match);
+                    ApplyHistoricalAuditDeferred(match);
                 }
                 else
                 {

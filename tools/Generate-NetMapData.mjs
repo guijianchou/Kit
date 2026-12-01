@@ -49,6 +49,8 @@ const cities = read('ne_50m_populated_places').filter(({ properties: p }) => p.S
     })).sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, 'en'));
 const destination = fileURLToPath(new URL('../src/modules/NetMap/NetMapLib/Data/world-detail.json', import.meta.url));
 fs.writeFileSync(destination, JSON.stringify({ countries, coastlines, cities }) + '\n');
+fs.writeFileSync(path.join(path.dirname(destination), 'world-labels.json'),
+    JSON.stringify(countries.map(({ rings, ...label }) => label)) + '\n');
 console.log(JSON.stringify({ destination, countries: countries.length, coastlines: coastlines.length, cities: cities.length,
     countryVertices: countries.reduce((sum, country) => sum + country.rings.reduce((count, ring) => count + ring.length, 0), 0),
     bytes: fs.statSync(destination).size }));

@@ -1066,7 +1066,7 @@ internal static class ModulePageSmoke
         {
             throw new InvalidOperationException("The page must not own an audit scheduler.");
         }
-        var history = type.GetField("_auditHistoryStorage", instance).GetValue(vm);
+        var history = await (Task<Kit.AIHubLib.Storage.AuditHistoryStorage>)type.GetField("_auditHistoryStorageTask", instance).GetValue(vm);
         string historyPath = (string)history.GetType().GetField("_storagePath", instance).GetValue(history);
         byte[] historyBefore = File.Exists(historyPath) ? File.ReadAllBytes(historyPath) : null;
         var pending = new CancellationTokenSource();
@@ -1356,7 +1356,7 @@ internal static class ModulePageSmoke
             vm.ActiveTabIndex = 1;
             organizerField.SetValue(vm, Activator.CreateInstance(typeof(Kit.AIHubLib.Services.DownloadOrganizerService), BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { fixture }, null));
             executorField.SetValue(vm, new Kit.AIHubLib.Services.OptimizationExecutionService(
-                (Kit.AIHubLib.Services.CacheCleanupService)typeof(AIHubPageViewModel).GetField("_cacheCleanupService", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(vm),
+                ((Lazy<Kit.AIHubLib.Services.CacheCleanupService>)typeof(AIHubPageViewModel).GetField("_cacheCleanupService", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(vm)).Value,
                 (Kit.AIHubLib.Services.DownloadOrganizerService)organizerField.GetValue(vm),
                 new Kit.AIHubLib.Storage.OptimizationHistoryStorage(fixtureHistory)));
             foreach (string path in new[] { old, locked })

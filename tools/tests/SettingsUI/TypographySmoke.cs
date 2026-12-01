@@ -34,6 +34,12 @@ internal static partial class TypographySmoke
     [DllImport("Microsoft.WindowsAppRuntime.dll", ExactSpelling = true)]
     private static extern int WindowsAppRuntime_EnsureIsLoaded();
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
     private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly string Output = Environment.GetEnvironmentVariable("KIT_TYPOGRAPHY_SMOKE_OUTPUT");
     private static readonly string Report = Path.Combine(Output, "typography-smoke.log");
@@ -144,6 +150,11 @@ internal static partial class TypographySmoke
             Require(TypographyFailures.Count == 0, "AI usage typography failures:\n" + string.Join("\n", TypographyFailures));
             return;
         }
+        if (Environment.GetEnvironmentVariable("KIT_TYPOGRAPHY_SMOKE_SUITE") == "UiLifecycle")
+        {
+            await RunUiLifecycle();
+            return;
+        }
         await CaptureShell("general-startup-full-shell.png");
         LogGeneralRowAlignment(generalPage);
         await VerifyGeneral(generalPage);
@@ -153,47 +164,18 @@ internal static partial class TypographySmoke
         await CaptureGeneral(generalPage);
         int messagesAfterTypography = Messages.Count;
 
-        // Keep the VM alive for localization/state assertions. Disable only the
-        // dashboard page activity source before every Loaded event, so neither
-        // initial navigation nor cached visits can start real sampling.
-        bool dashboardIntercepted = false;
-        var isolatedDashboards = new HashSet<DashboardPage>();
-        NavigatedEventHandler isolateDashboard = (_, args) =>
-        {
-            if (args.Content is not DashboardPage dashboard) return;
-            Log("Dashboard Navigated fixture isolation entered.");
-            Require(!dashboard.IsLoaded, "Dashboard must be isolated before Loaded.");
-            Require(!(bool)typeof(DashboardViewModel).GetField("overviewActive", PrivateInstance).GetValue(dashboard.ViewModel), "Dashboard has not started live sampling.");
-            typeof(DashboardPage).GetField("isCurrentPage", PrivateInstance).SetValue(dashboard, false);
-            if (isolatedDashboards.Add(dashboard))
-            {
-                var loaded = (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), dashboard,
-                    typeof(DashboardPage).GetMethod("Page_Loaded", PrivateInstance));
-                dashboard.Loaded -= loaded;
-                dashboard.Loaded += (sender, loadedArgs) =>
-                {
-                    Log("Dashboard Loaded fixture wrapper entered.");
-                    typeof(DashboardPage).GetField("isCurrentPage", PrivateInstance).SetValue(dashboard, false);
-                    // Preserve real typography subscription/layout initialization;
-                    // only the live sampling/window activity source is isolated.
-                    loaded(sender, loadedArgs);
-                    Log("Dashboard original Loaded handler returned.");
-                    typeof(DashboardPage).GetMethod("UnsubscribeWindow", PrivateInstance).Invoke(dashboard, null);
-                    Require(!(bool)typeof(DashboardViewModel).GetField("overviewActive", PrivateInstance).GetValue(dashboard.ViewModel), "Real dashboard Loaded keeps isolated sampling inactive.");
-                };
-            }
-            dashboardIntercepted = true;
-        };
-        NavigationService.Frame.Navigated += isolateDashboard;
+        using var dashboardIsolation = new DashboardFixtureIsolation();
         await Navigate(typeof(DashboardPage));
-        Require(dashboardIntercepted, "Dashboard navigation passed through pre-Loaded isolation.");
+        Require(dashboardIsolation.Intercepted, "Dashboard navigation passed through pre-Loaded isolation.");
         var dashboardPage = (DashboardPage)NavigationService.Frame.Content;
         PopulateDashboard(dashboardPage.ViewModel);
         await Settle();
-        VerifyDashboard(dashboardPage);
+        await VerifyDashboard(dashboardPage);
         await VerifyNavigationStability(dashboardPage, generalPage);
         await VerifyAppearanceDiscovery(dashboardPage);
         await VerifyQuickAccessModes(dashboardPage);
+        await UiLifecycleRegressionChecks.RunAsync(dashboardPage, Log);
+        Log("UI_LIFECYCLE icon remount/path/theme, localization generation, dynamic structure and popup checks PASS");
         await CaptureDashboard(dashboardPage);
 
         // First-created plugin pages must use the current size, including native
@@ -235,12 +217,81 @@ internal static partial class TypographySmoke
         VerifyGeneralTypography(generalPage);
         await Navigate(typeof(WingetPage));
         await VerifyCachedLiveUpdates(generalPage, dashboardPage, aiPage, wingetPage);
-        NavigationService.Frame.Navigated -= isolateDashboard;
-        dashboardPage.ViewModel.Dispose();
         Require(ForbiddenMessages.Count == 0, "Typography checks do not restart Settings or check for updates.");
         EnsureNoWorker();
         Require(TypographyFailures.Count == 0, "Typography failures:\n" + string.Join("\n", TypographyFailures));
         Log("General, Dashboard, AI Hub, Winget: actual realized fonts, scaled sizes, icon fonts and monospace PASS");
+    }
+
+    private static async Task RunUiLifecycle()
+    {
+        Log("UI_LIFECYCLE independent suite: real UI mount, localization, structure discovery and popup checks; inert Dashboard fixture.");
+        using var dashboardIsolation = new DashboardFixtureIsolation();
+        await Navigate(typeof(DashboardPage));
+        Require(dashboardIsolation.Intercepted, "Lifecycle Dashboard is isolated before Loaded.");
+        var dashboardPage = (DashboardPage)NavigationService.Frame.Content;
+        PopulateDashboard(dashboardPage.ViewModel);
+        await Settle();
+        await VerifyAppearanceDiscovery(dashboardPage);
+        await VerifyQuickAccessModes(dashboardPage);
+        await UiLifecycleRegressionChecks.RunAsync(dashboardPage, Log);
+        Require(!(bool)typeof(DashboardViewModel).GetField("overviewActive", PrivateInstance).GetValue(dashboardPage.ViewModel), "Lifecycle checks keep Dashboard sampling inactive.");
+        Require(ForbiddenMessages.Count == 0, "Lifecycle checks do not restart Settings or check for updates.");
+        EnsureNoWorker();
+        Require(TypographyFailures.Count == 0, "Lifecycle typography failures:\n" + string.Join("\n", TypographyFailures));
+        await CaptureShell("ui-lifecycle-full-shell.png");
+        Log("UI_LIFECYCLE icon remount/path/theme, localization generation, dynamic structure and popup checks PASS");
+    }
+
+    private sealed class DashboardFixtureIsolation : IDisposable
+    {
+        private readonly Frame frame = NavigationService.Frame;
+        private readonly Dictionary<DashboardPage, (RoutedEventHandler Original, RoutedEventHandler Wrapper)> pages = new();
+
+        public DashboardFixtureIsolation() => frame.Navigated += OnNavigated;
+
+        public bool Intercepted { get; private set; }
+
+        private void OnNavigated(object sender, NavigationEventArgs args)
+        {
+            if (args.Content is not DashboardPage dashboard) return;
+            Log("Dashboard Navigated fixture isolation entered.");
+            Require(!dashboard.IsLoaded, "Dashboard must be isolated before Loaded.");
+            Require(!(bool)typeof(DashboardViewModel).GetField("overviewActive", PrivateInstance).GetValue(dashboard.ViewModel), "Dashboard has not started live sampling.");
+            typeof(DashboardPage).GetField("isCurrentPage", PrivateInstance).SetValue(dashboard, false);
+            if (!pages.ContainsKey(dashboard))
+            {
+                var original = (RoutedEventHandler)Delegate.CreateDelegate(typeof(RoutedEventHandler), dashboard,
+                    typeof(DashboardPage).GetMethod("Page_Loaded", PrivateInstance));
+                RoutedEventHandler wrapper = (loadedSender, loadedArgs) =>
+                {
+                    Log("Dashboard Loaded fixture wrapper entered.");
+                    typeof(DashboardPage).GetField("isCurrentPage", PrivateInstance).SetValue(dashboard, false);
+                    // Keep the VM alive and retain real typography subscriptions;
+                    // disable only the live sampling/window activity source.
+                    original(loadedSender, loadedArgs);
+                    Log("Dashboard original Loaded handler returned.");
+                    typeof(DashboardPage).GetMethod("UnsubscribeWindow", PrivateInstance).Invoke(dashboard, null);
+                    Require(!(bool)typeof(DashboardViewModel).GetField("overviewActive", PrivateInstance).GetValue(dashboard.ViewModel), "Real dashboard Loaded keeps isolated sampling inactive.");
+                };
+                dashboard.Loaded -= original;
+                dashboard.Loaded += wrapper;
+                pages.Add(dashboard, (original, wrapper));
+            }
+            Intercepted = true;
+        }
+
+        public void Dispose()
+        {
+            frame.Navigated -= OnNavigated;
+            foreach (var entry in pages)
+            {
+                entry.Key.Loaded -= entry.Value.Wrapper;
+                entry.Key.Loaded += entry.Value.Original;
+                entry.Key.ViewModel.Dispose();
+            }
+            pages.Clear();
+        }
     }
 
     private static async Task VerifyGeneral(GeneralPage page)
@@ -348,7 +399,25 @@ internal static partial class TypographySmoke
         int openedCount = 0;
         int closedCount = 0;
         var lifecycleTimer = Stopwatch.StartNew();
-        void TraceLifecycle(string name) => Log($"SHELL_AI_USAGE_{name}: elapsedMs={lifecycleTimer.ElapsedMilliseconds}, isOpen={flyout.IsOpen}, loaded={content.IsLoaded}, active={Field("_aiUsageActive")}, windowVisible={App.GetSettingsWindow().AppWindow.IsVisible}, opened={openedCount}, closed={closedCount}");
+        string activationState = "not observed";
+        string[] metricNames = { "AiUsageKpiTokensTile", "AiUsageKpiCacheTile", "AiUsageKpiTasksTile", "AiUsageKpiLatencyTile" };
+        string MetricGeometry() => string.Join("; ", metricNames.Select(name =>
+        {
+            var card = Element<Border>(shell, name);
+            return $"{name}={card.ActualWidth:F2}x{card.ActualHeight:F2},loaded={card.IsLoaded},visibility={card.Visibility},alpha={(card.Background as SolidColorBrush)?.Color.A}";
+        }));
+        void TraceLifecycle(string name)
+        {
+            IntPtr foreground = GetForegroundWindow();
+            GetWindowThreadProcessId(foreground, out uint foregroundProcess);
+            var focused = content.XamlRoot == null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(content.XamlRoot) as FrameworkElement;
+            Log($"SHELL_AI_USAGE_{name}: elapsedMs={lifecycleTimer.ElapsedMilliseconds}, isOpen={flyout.IsOpen}, loaded={content.IsLoaded}, content={content.ActualWidth:F2}x{content.ActualHeight:F2}, active={Field("_aiUsageActive")}, windowVisible={App.GetSettingsWindow().AppWindow.IsVisible}, activation={activationState}, foreground=0x{foreground.ToInt64():X}/pid={foregroundProcess}, focused={focused?.GetType().Name}/{focused?.Name}, opened={openedCount}, closed={closedCount}");
+        }
+        void OnActivated(object sender, WindowActivatedEventArgs args)
+        {
+            activationState = args.WindowActivationState.ToString();
+            TraceLifecycle("WINDOW_ACTIVATION");
+        }
         void OnOpening(object sender, object args) => TraceLifecycle("OPENING");
         void OnOpened(object sender, object args) { openedCount++; TraceLifecycle("OPENED"); }
         void OnClosing(object sender, object args) => TraceLifecycle("CLOSING");
@@ -357,11 +426,48 @@ internal static partial class TypographySmoke
         flyout.Opened += OnOpened;
         flyout.Closing += OnClosing;
         flyout.Closed += OnClosed;
+        App.GetSettingsWindow().Activated += OnActivated;
+        async Task WaitForUsageLayout(string description, bool requireMetrics)
+        {
+            var timer = Stopwatch.StartNew();
+            int stableFrames = 0;
+            string previous = null;
+            try
+            {
+                while (timer.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    Require(flyout.IsOpen && content.IsLoaded, description + ": popup remains open during layout readiness.");
+                    var frame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    EventHandler<object> rendering = (_, _) => frame.TrySetResult();
+                    CompositionTarget.Rendering += rendering;
+                    try { await frame.Task.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(1, 5000 - timer.Elapsed.TotalMilliseconds))); }
+                    finally { CompositionTarget.Rendering -= rendering; }
+                    string geometry = $"{content.ActualWidth:F2}x{content.ActualHeight:F2};{MetricGeometry()}";
+                    bool measured = flyout.IsOpen && content.IsLoaded && content.ActualWidth > 0 && content.ActualHeight > 0
+                        && (!requireMetrics || metricNames.All(name => Element<Border>(shell, name) is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }));
+                    stableFrames = measured ? (geometry == previous ? stableFrames + 1 : 1) : 0;
+                    previous = geometry;
+                    if (stableFrames >= 2)
+                    {
+                        Log($"SHELL_AI_USAGE_LAYOUT_READY {description}: elapsedMs={timer.Elapsed.TotalMilliseconds:F1}, stableRenderingTicks={stableFrames}, {geometry}");
+                        return;
+                    }
+                }
+                throw new TimeoutException(description + ": popup layout did not stabilize within 5 seconds.");
+            }
+            catch
+            {
+                TraceLifecycle("LAYOUT_NOT_READY");
+                Log("SHELL_AI_USAGE_METRIC_GEOMETRY: " + MetricGeometry());
+                throw;
+            }
+        }
         async Task OpenUsage(string description)
         {
             int before = openedCount;
             flyout.ShowAt(item);
             await WaitUntil(() => openedCount > before && flyout.IsOpen && content.IsLoaded && Field("_aiUsageActive"), description);
+            await WaitForUsageLayout(description, requireMetrics: false);
         }
         async Task CloseUsage(string description)
         {
@@ -482,7 +588,7 @@ internal static partial class TypographySmoke
                     stop.Invoke(shell, null);
                     snapshotField.SetValue(shell, fixture);
                     refresh.Invoke(shell, null);
-                    await Settle();
+                    await WaitForUsageLayout("AI usage metric fixture", requireMetrics: true);
                     Require(Element<TextBlock>(shell, "AiUsageInputText").Text == 1200L.ToString("N0", CultureInfo.CurrentCulture), "Reported input tokens retain their actual total.");
                     Require(Element<TextBlock>(shell, "AiUsageOutputText").Text == (IsChinese ? "未上报" : "Not reported") &&
                         Element<TextBlock>(shell, "AiUsageCacheReadText").Text == 0L.ToString("N0", CultureInfo.CurrentCulture),
@@ -573,6 +679,7 @@ internal static partial class TypographySmoke
             flyout.Opened -= OnOpened;
             flyout.Closing -= OnClosing;
             flyout.Closed -= OnClosed;
+            App.GetSettingsWindow().Activated -= OnActivated;
             stop.Invoke(shell, null);
             snapshotField.SetValue(shell, existingSnapshot);
             root.RequestedTheme = originalTheme;
@@ -619,6 +726,7 @@ internal static partial class TypographySmoke
             var label = Descendants(card).OfType<TextBlock>().Single(text => RuntimeLocalization.GetUid(text)?.StartsWith("Shell_AiUsage", StringComparison.Ordinal) == true);
             Windows.UI.Color fill = Color(card.Background);
             Windows.UI.Color textColor = Color(value.Foreground);
+            Log($"SHELL_AI_USAGE_METRIC {metric.Card}: geometry={card.ActualWidth:F2}x{card.ActualHeight:F2}, loaded={card.IsLoaded}, visibility={card.Visibility}, fill={fill}, alpha={fill.A}, overviewVisibility={Element<FrameworkElement>(shell, "AiUsageOverviewView").Visibility}, isOpen={Element<Flyout>(shell, "AiUsageFlyout").IsOpen}");
             Require(card.ActualWidth > 0 && card.ActualHeight > 0 && fill.A == 255,
                 metric.Card + " provides a rendered opaque surface independent of the desktop backdrop.");
             Require(Contrast(textColor, fill) >= 4.5 && Contrast(Color(label.Foreground), fill) >= 4.5 && Contrast(Color(icon.Foreground), fill) >= 4.5,
@@ -645,9 +753,24 @@ internal static partial class TypographySmoke
         var header = (Grid)surface.FindName("PageHeaderGrid");
         var title = (FrameworkElement)surface.FindName("Header");
         var action = (FrameworkElement)surface.FindName("HeaderActionPresenter");
-        Require(subtitle.Visibility == Visibility.Collapsed && header.RowSpacing == 0 &&
-            Math.Abs(header.ActualHeight - Math.Max(title.ActualHeight, action.ActualHeight)) <= 1,
-            "A settings title without introduction or links does not reserve an empty subtitle row.");
+        var subContent = (ContentPresenter)surface.FindName("HeaderSubContentPresenter");
+        Require(header.RowDefinitions.Count == 3, "The shared header has title, subtitle and subcontent rows.");
+        void RequireCollapsedSubtitle(string context)
+        {
+            double titleHeight = Math.Max(title.ActualHeight + title.Margin.Top + title.Margin.Bottom,
+                action.ActualHeight + action.Margin.Top + action.Margin.Bottom);
+            double subContentHeight = subContent.ActualHeight + subContent.Margin.Top + subContent.Margin.Bottom;
+            Log($"HEADER_GEOMETRY {context}: header={header.ActualHeight}, rows={string.Join(",", header.RowDefinitions.Select(row => row.ActualHeight))}, title={titleHeight}, subcontent={subContent.ActualHeight}, margin={subContent.Margin}, subtitle={subtitle.Visibility}");
+            Require(subtitle.Visibility == Visibility.Collapsed && header.RowSpacing == 0 && header.RowDefinitions[1].ActualHeight == 0 &&
+                Math.Abs(header.RowDefinitions[0].ActualHeight - titleHeight) <= 1,
+                context + ": a title without introduction or links does not reserve an empty subtitle row.");
+            Require(subContent.Visibility == Visibility.Visible && ReferenceEquals(subContent.Content, surface.HeaderSubContent) && subContent.ActualHeight > 0 &&
+                Math.Abs(header.RowDefinitions[2].ActualHeight - subContentHeight) <= 1 &&
+                Math.Abs(header.ActualHeight - titleHeight - subContentHeight) <= 1,
+                context + ": the General quick-jump bar occupies its own header row and margin.");
+        }
+        RequireCollapsedSubtitle("Initial header");
+        double initialHeaderHeight = header.ActualHeight;
         foreach (var group in Descendants(page).OfType<Kit.Settings.UI.Controls.SettingsGroup>())
         {
             var heading = Descendants(group).OfType<TextBlock>().First(text => text.Name == "HeaderPresenter" && AutomationProperties.GetHeadingLevel(text) == AutomationHeadingLevel.Level2);
@@ -663,12 +786,13 @@ internal static partial class TypographySmoke
         {
             surface.ModuleDescription = "Settings details";
             await Settle();
-            Require(subtitle.Visibility == Visibility.Visible && header.ActualHeight > title.ActualHeight + 6,
+            Require(subtitle.Visibility == Visibility.Visible && header.RowDefinitions[1].ActualHeight > subtitle.Margin.Top &&
+                header.ActualHeight > initialHeaderHeight + subtitle.Margin.Top,
                 "Shared compact headers retain descriptions when the page provides one.");
             surface.ModuleDescription = originalDescription;
             surface.PrimaryLinks.Add(temporaryLink);
             await Settle();
-            Require(subtitle.Visibility == Visibility.Visible &&
+            Require(subtitle.Visibility == Visibility.Visible && header.RowDefinitions[1].ActualHeight > subtitle.Margin.Top &&
                 ((ItemsControl)surface.FindName("CompactPrimaryLinksControl")).Visibility == Visibility.Visible,
                 "A primary link keeps its subtitle row when there is no description.");
         }
@@ -678,8 +802,9 @@ internal static partial class TypographySmoke
             surface.PrimaryLinks.Remove(temporaryLink);
         }
         await Settle();
-        Require(subtitle.Visibility == Visibility.Collapsed && Math.Abs(header.ActualHeight - Math.Max(title.ActualHeight, action.ActualHeight)) <= 1,
-            "Removing the last subtitle item restores the title-only height.");
+        RequireCollapsedSubtitle("Restored header");
+        Require(Math.Abs(header.ActualHeight - initialHeaderHeight) <= 1,
+            "Removing the last subtitle item restores the initial title and quick-jump height.");
     }
 
     private static void LogGeneralRowAlignment(GeneralPage page)
@@ -910,7 +1035,7 @@ internal static partial class TypographySmoke
                 "Cached Dashboard page, view model and telemetry snapshot survive live appearance changes.");
             Require(Math.Abs(dashboardScroll.VerticalOffset - Math.Min(dashboardOffset, dashboardScroll.ScrollableHeight)) < 3,
                 "Cached Dashboard keeps its scroll offset after live appearance changes.");
-            VerifyDashboard(dashboard);
+            await VerifyDashboard(dashboard);
             var dashboardTitle = Descendants(dashboard).OfType<TextBlock>().First(text => (int)AutomationProperties.GetHeadingLevel(text) == 1);
             Require(dashboardTitle.Text == Expected("DashboardTitle.Text"), "Cached Dashboard x:Uid title updates to the selected language.");
             dashboardScroll.ChangeView(null, 0, null, true);
@@ -949,7 +1074,7 @@ internal static partial class TypographySmoke
             await Navigate(typeof(DashboardPage));
             App.GetSettingsWindow().AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 1100));
             await Settle();
-            VerifyDashboard(dashboard);
+            await VerifyDashboard(dashboard);
             VerifyDashboardLayout(dashboard, 1280);
             Require(Environment.ProcessId == pid, "All live changes retain the original Settings process.");
             Require(ForbiddenMessages.Count == 0, "Live changes invoke no restart or update actions: " + string.Join(" | ", ForbiddenMessages));
@@ -989,7 +1114,7 @@ internal static partial class TypographySmoke
     {
         // Real controls attach to the page and resolve native templates/styles.
         // They are removed before screenshots and never write settings.
-        var surface = (SettingsPageControl)page.Content;
+        var surface = Element<SettingsPageControl>(page, "GeneralSettingsSurface");
         var host = (Grid)surface.Content;
         var probes = new StackPanel { Width = 360, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Opacity = 0.01 };
         var plain = new TextBlock { Text = "Default text / 默认文字" };
@@ -1200,7 +1325,7 @@ internal static partial class TypographySmoke
         SetDashboard(vm, "ProxyEgress", new NetMapCard("Proxy", new(proxy, proxy), true));
     }
 
-    private static void VerifyDashboard(DashboardPage page)
+    private static async Task VerifyDashboard(DashboardPage page)
     {
         var title = Descendants(page).OfType<TextBlock>().FirstOrDefault(text => (int)AutomationProperties.GetHeadingLevel(text) == 1);
         Require(title != null, "Dashboard title is realized.");
@@ -1228,11 +1353,41 @@ internal static partial class TypographySmoke
         Require(iconButtons.Length == 3, "Three inert quick-access icon buttons are realized.");
         Require(!Descendants(compactActions).OfType<TextBlock>().Any(text => IsVisible(text, compactActions) && !string.IsNullOrEmpty(text.Text)),
             "Quick access displays icons without persistent text labels.");
+        var icons = iconButtons.Select(button => Descendants(button).OfType<Image>().Single()).ToArray();
+        void LogIconState(string phase)
+        {
+            foreach (var icon in icons)
+            {
+                var bitmap = icon.Source as BitmapSource;
+                var ancestors = new List<string>();
+                for (DependencyObject current = icon; current != null && current != page; current = VisualTreeHelper.GetParent(current))
+                {
+                    if (current is FrameworkElement element)
+                        ancestors.Add($"{element.GetType().Name}({element.Name}):{element.Visibility}/{element.Opacity:F2}");
+                }
+                var bounds = icon.TransformToVisual(page.XamlRoot.Content).TransformBounds(new Windows.Foundation.Rect(0, 0, icon.ActualWidth, icon.ActualHeight));
+                Log($"DASHBOARD_ICON {phase}: tag={icon.Tag}, sourceType={icon.Source?.GetType().Name ?? "null"}, uri={UiLifecycleRegressionChecks.SourceUri(icon)}, loaded={icon.IsLoaded}, pixels={bitmap?.PixelWidth}x{bitmap?.PixelHeight}, actual={icon.ActualWidth:F1}x{icon.ActualHeight:F1}, bounds={bounds}, viewport={page.XamlRoot.Size}, ancestors={string.Join(" > ", ancestors)}");
+            }
+        }
+        // Initial image decoding is asynchronous and is not completed by a single
+        // layout/render tick. Wait for the real source without replacing it or
+        // changing visibility; preserve URI and geometry evidence on failure.
+        LogIconState("before decode wait");
+        var decodeTimer = Stopwatch.StartNew();
+        try
+        {
+            await WaitUntil(() => icons.All(icon => icon.IsLoaded && icon.Source is WriteableBitmap bitmap && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0),
+                "Dashboard module bitmaps decoded");
+        }
+        finally
+        {
+            LogIconState($"after decode wait {decodeTimer.Elapsed.TotalMilliseconds:F1}ms");
+        }
         foreach (var button in iconButtons)
         {
             Require(page.ViewModel.QuickAccessItems.Any(item => item.Title == AutomationProperties.GetName(button)), "Icon buttons retain accessible module names.");
             var icon = Descendants(button).OfType<Image>().Single();
-            Require(icon.Source is BitmapImage bitmap && bitmap.PixelWidth > 0, "Module bitmap is loaded.");
+            Require(icon.Source is WriteableBitmap bitmap && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0, "Module bitmap is loaded.");
             Require(ToolTipService.GetToolTip(button) is ToolTip, "Icon buttons retain hover descriptions.");
         }
         Log($"Dashboard {details.Length} real detail TextBlocks use selected typography PASS");
@@ -1390,13 +1545,13 @@ internal static partial class TypographySmoke
                 && ReferenceEquals(iconEntries.ItemsSource, originalItems)
                 && originalEntries.Cast<object>().SequenceEqual(iconEntries.Items.Cast<object>());
             bool realized = buttons.Length == originalEntries.Length && images.Length == originalEntries.Length;
-            bool loaded = images.All(image => image.Source is BitmapImage bitmap && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0
+            bool loaded = images.All(image => image.Source is WriteableBitmap bitmap && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0
                 && image.ActualWidth > 0 && image.ActualHeight > 0);
             bool ordered = realized && buttons.Select((button, index) =>
                 ReferenceEquals(button.DataContext, originalEntries[index])
                 && AutomationProperties.GetName(button) == originalEntries[index].Title
                 && ReferenceEquals(button.Content, images[index])
-                && images[index].Source is BitmapImage bitmap && bitmap.UriSource == new Uri(originalEntries[index].Icon)).All(value => value);
+                && UiLifecycleRegressionChecks.SourceUri(images[index]) == new Uri(originalEntries[index].Icon)).All(value => value);
             bool sameVisuals = expectedButtons == null || (expectedButtons.SequenceEqual(buttons) && expectedImages.SequenceEqual(images));
             bool onlyIconMode = !Descendants(quick).OfType<ItemsRepeater>().Any();
             Log($"NAV_HOME {label}: items={dashboard.ViewModel.QuickAccessItems.Count}, visibleItems={dashboard.ViewModel.VisibleQuickAccessItemsCount}, sourceCount={iconEntries.Items.Count}, buttons={buttons.Length}, images={images.Length}, intact={intact}, ordered={ordered}, sameVisuals={sameVisuals}, resetVisualBaseline={expectedButtons == null}, iconModeOnly={onlyIconMode}, quick={quick.ActualWidth:F1}x{quick.ActualHeight:F1}, iconEntries={iconEntries.ActualWidth:F1}x{iconEntries.ActualHeight:F1}, scroll={scroll.VerticalOffset:F2}/{scroll.ScrollableHeight:F2}, pageOpacity={dashboard.Opacity:F3}/{VisualOpacity(dashboard):F3}, quickOpacity={quick.Opacity:F3}/{VisualOpacity(quick):F3}");
@@ -1407,8 +1562,8 @@ internal static partial class TypographySmoke
             }
             foreach (var image in images)
             {
-                var bitmap = image.Source as BitmapImage;
-                Log($"NAV_IMAGE {label}: uri={bitmap?.UriSource}, pixels={bitmap?.PixelWidth}x{bitmap?.PixelHeight}, actual={image.ActualWidth:F1}x{image.ActualHeight:F1}, visibility={image.Visibility}, opacity={image.Opacity:F3}/{VisualOpacity(image):F3}");
+                var bitmap = image.Source as BitmapSource;
+                Log($"NAV_IMAGE {label}: uri={UiLifecycleRegressionChecks.SourceUri(image)}, pixels={bitmap?.PixelWidth}x{bitmap?.PixelHeight}, actual={image.ActualWidth:F1}x{image.ActualHeight:F1}, visibility={image.Visibility}, opacity={image.Opacity:F3}/{VisualOpacity(image):F3}");
             }
             // Save the untouched complete visual before any failure. No layout invalidation,
             // temporary background, source replacement, or visibility change is allowed here.
@@ -1434,7 +1589,7 @@ internal static partial class TypographySmoke
                                 Math.Max(Math.Abs(frame.Bytes[offset + 1] - frame.Bytes[background + 1]), Math.Abs(frame.Bytes[offset + 2] - frame.Bytes[background + 2])));
                             if (frame.Bytes[offset + 3] >= 32 && delta >= 24) distinct++;
                         }
-                    Log($"NAV_PIXELS {label}: uri={(image.Source as BitmapImage)?.UriSource}, crop={left},{top},{right - left},{bottom - top}, distinctPixels={distinct}");
+                    Log($"NAV_PIXELS {label}: uri={UiLifecycleRegressionChecks.SourceUri(image)}, crop={left},{top},{right - left},{bottom - top}, distinctPixels={distinct}");
                     painted &= distinct >= 8 && bounds.Left >= 0 && bounds.Top >= 0 && bounds.Right <= root.ActualWidth + 1 && bounds.Bottom <= root.ActualHeight + 1;
                 }
             }
@@ -1726,11 +1881,12 @@ internal static partial class TypographySmoke
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
         var queueScan = typeof(AppearanceService).GetMethod("QueueScan", flags);
         var scanField = typeof(AppearanceService).GetField("discoveryScan", flags);
+        var structureField = typeof(AppearanceService).GetField("structureScan", flags);
         var followupField = typeof(AppearanceService).GetField("scanFollowupRequested", flags);
         var timerField = typeof(AppearanceService).GetField("layoutDiscoveryTimer", flags);
         var layoutUpdated = typeof(AppearanceService).GetMethod("OnLayoutUpdated", flags);
         Require(queueScan != null && scanField != null && followupField != null, "Incremental appearance discovery is available.");
-        bool Idle() => scanField.GetValue(null) == null && !(bool)followupField.GetValue(null);
+        bool Idle() => scanField.GetValue(null) == null && structureField.GetValue(null) == null && !(bool)followupField.GetValue(null);
         bool FullyIdle() => Idle() && (timerField.GetValue(null) is not DispatcherQueueTimer timer || !timer.IsRunning);
         await WaitUntil(FullyIdle, "Appearance discovery settled before layout burst");
         for (int index = 0; index < 60; index++) layoutUpdated.Invoke(null, new object[] { null, null });
@@ -1773,7 +1929,7 @@ internal static partial class TypographySmoke
                         if (!insertedAfterVisit && visited.Contains(host))
                         {
                             // Insertion behind the traversal must be discovered
-                            // by the coalesced follow-up pass after LayoutUpdated.
+                            // by the coalesced structural check after LayoutUpdated.
                             host.Children.Add(late);
                             insertedAfterVisit = true;
                         }

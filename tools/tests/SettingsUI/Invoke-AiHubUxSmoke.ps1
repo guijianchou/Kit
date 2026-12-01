@@ -8,6 +8,8 @@ param(
     [switch]$ReportOnly,
     [string]$LiveDocument,
     [switch]$NavigationPersistence,
+    [switch]$LoadingOnly,
+    [switch]$LayoutsOnly,
     [ValidateRange(1, 600)]
     [int]$TimeoutSeconds = 60
 )
@@ -20,6 +22,8 @@ if (-not $RuntimeRoot) { $RuntimeRoot = Join-Path $repoRoot "x64\$Configuration\
 $RuntimeRoot = [IO.Path]::GetFullPath($RuntimeRoot)
 $reportRoot = Join-Path $repoRoot "TestResults\AiHubUx\$Configuration\$Language"
 if ($NavigationPersistence) { $reportRoot = Join-Path $reportRoot 'NavigationPersistence' }
+if ($LoadingOnly) { $reportRoot = Join-Path $reportRoot 'Loading' }
+if ($LayoutsOnly) { $reportRoot = Join-Path $reportRoot 'Layouts' }
 $testName = 'AiHubUxSmoke'
 $temporaryFiles = @('.dll', '.exe', '.deps.json', '.runtimeconfig.json', '.pri') | ForEach-Object { Join-Path $RuntimeRoot ($testName + $_) }
 if (@(Get-Process Kit,Kit.Settings,Kit.QuickAccess,Kit.AIHubWorker,Kit.WingetService,AiHubUxSmoke,WingetPageSmoke,winget -ErrorAction SilentlyContinue).Count) {
@@ -64,6 +68,8 @@ $previousShellOnly = $env:KIT_SHELL_PALETTE_ONLY
 $previousReportOnly = $env:KIT_STABILITY_REPORT_ONLY
 $previousLiveDocument = $env:KIT_STABILITY_LIVE_DOCUMENT
 $previousNavigationPhase = $env:KIT_NAVIGATION_PERSISTENCE_PHASE
+$previousLoadingOnly = $env:KIT_AIHUB_LOADING_ONLY
+$previousLayoutsOnly = $env:KIT_AIHUB_LAYOUTS_ONLY
 $aiHubDerivedSnapshot = New-AiHubDerivedStateSnapshot (Join-Path $env:LOCALAPPDATA 'Kit\AiHub\State')
 $crashLogSnapshot = New-TestCrashLogSnapshot (Join-Path $env:LOCALAPPDATA 'Kit') $reportRoot
 $testProcess = $null
@@ -79,6 +85,8 @@ try {
     }
     $env:KIT_STABILITY_LIVE_DOCUMENT = $LiveDocument
     $env:KIT_NAVIGATION_PERSISTENCE_PHASE = $null
+    $env:KIT_AIHUB_LOADING_ONLY = if ($LoadingOnly) { '1' } else { $null }
+    $env:KIT_AIHUB_LAYOUTS_ONLY = if ($LayoutsOnly) { '1' } else { $null }
     if ($NavigationPersistence) {
         [IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA 'Kit\settings-ui.json'), '{"navigation_pane_open":true}', [Text.UTF8Encoding]::new($false))
     }
@@ -110,10 +118,38 @@ try {
         [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
         [IO.File]::WriteAllText($path, '[]', [Text.UTF8Encoding]::new($false))
     }
+    if ($LoadingOnly) {
+        $history = for ($day = 0; $day -lt 12; $day++) {
+            $timestamp = [DateTime]::UtcNow.AddDays(-$day)
+            $findings = for ($index = 1; $index -le 120; $index++) {
+                @{
+                    key = "first-open-$index"; eventRef = ('item-{0:D6}' -f $index)
+                    eventId = $index.ToString([Globalization.CultureInfo]::InvariantCulture)
+                    title = "First-open synthetic finding $index"; severity = 'High'; observedEventLevel = 2
+                    category = 'System'; logName = 'System'; occurrences = 1
+                    description = ('Synthetic evidence only. ' * 360)
+                    recommendation = 'Review the synthetic fixture; do not change files.'
+                }
+            }
+            @{
+                timestamp = $timestamp; scanStart = $timestamp.AddDays(-2); scanEnd = $timestamp
+                eventsScanned = 120; healthScore = 0; analysisOutcome = 'ok'; findings = @($findings)
+            }
+        }
+        $syntheticHistoryPath = Join-Path $env:LOCALAPPDATA 'Kit\AiHub\State\audit_history.json'
+        [IO.File]::WriteAllText($syntheticHistoryPath, (ConvertTo-Json -InputObject @($history) -Depth 12 -Compress), [Text.UTF8Encoding]::new($false))
+        Write-Host "Synthetic first-open history bytes: $((Get-Item -LiteralPath $syntheticHistoryPath).Length)"
+    }
+    $historyFixtureBytes = @{}
+    foreach ($name in @('audit_history.json', 'optimization_history.json')) {
+        $historyFixtureBytes[$name] = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:LOCALAPPDATA "Kit\AiHub\State\$name")))
+    }
     $compilerArgs = [Collections.Generic.List[string]]::new()
     foreach ($arg in @('/nostdlib+', '/target:exe', '/langversion:preview')) { $compilerArgs.Add($arg) }
     $compilerArgs.Add('/out:"' + (Join-Path $RuntimeRoot "$testName.dll") + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'AiHubUxSmoke.cs') + '"')
+    $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'AiHubPresentationChecks.cs') + '"')
+    $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'AiHubLoadingChecks.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'WindowsStabilityUiChecks.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'WindowsStabilityEnvironmentChecks.cs') + '"')
     $compilerArgs.Add('"' + (Join-Path $PSScriptRoot 'ShellPaletteChecks.cs') + '"')
@@ -167,7 +203,7 @@ try {
     if (@(Get-Process Kit.AIHubWorker,Kit.WingetService,winget -ErrorAction SilentlyContinue).Count) { throw 'A worker appeared during the isolated smoke test.' }
     foreach ($name in @('audit_history.json', 'optimization_history.json')) {
         $path = Join-Path $env:LOCALAPPDATA "Kit\AiHub\State\$name"
-        if ([IO.File]::ReadAllText($path) -ne '[]') { throw "Synthetic UI smoke changed execution history: $name" }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -ne $historyFixtureBytes[$name]) { throw "Synthetic UI smoke changed execution history: $name" }
     }
 } finally {
     $crashLogRestoreFailure = $null
@@ -182,6 +218,8 @@ try {
     $env:KIT_STABILITY_REPORT_ONLY = $previousReportOnly
     $env:KIT_STABILITY_LIVE_DOCUMENT = $previousLiveDocument
     $env:KIT_NAVIGATION_PERSISTENCE_PHASE = $previousNavigationPhase
+    $env:KIT_AIHUB_LOADING_ONLY = $previousLoadingOnly
+    $env:KIT_AIHUB_LAYOUTS_ONLY = $previousLayoutsOnly
     $env:TEMP = $previousTemp
     $env:TMP = $previousTmp
     $derivedRestoreFailure = $null

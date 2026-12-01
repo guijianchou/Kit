@@ -4,7 +4,9 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Kit.AiHub.Models;
 using Kit.Settings.UI.Library;
 using Kit.Settings.UI.ViewModels;
@@ -15,6 +17,8 @@ namespace ViewModelTests
     [TestClass]
     public class AiHubSettingsTests
     {
+        private static readonly string[] DeferredPageParts = ["AuditPanel", "OptimizationPanel", "TaskPolicyPanel", "AiHubFindingDetails", "AiTaskPolicyPreviewHost", "AuditFindingsCard", "AuditReportContent", "OptimizationHistoryContent", "InventoryPanel"];
+
         [TestMethod]
         public async Task AiHubViewModel_TabNavigationAndCommands_InitializedCorrectly()
         {
@@ -218,6 +222,21 @@ namespace ViewModelTests
             Assert.IsTrue(AiHubViewModel.TryPrepareEndpointSettings(config, out var disabled));
             Assert.IsFalse(disabled[1].IsActive);
             Assert.IsTrue(config.Targets[1].IsActive);
+        }
+
+        [TestMethod]
+        public void AiHubPage_DefersHeavyTabsDetailsAndMarkdownUntilUsed()
+        {
+            var document = XDocument.Parse(ReadPageXaml("AIHubPage.xaml"));
+            XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+            foreach (string name in DeferredPageParts)
+            {
+                var element = document.Descendants().Single(element => (string)element.Attribute(xaml + "Name") == name);
+                Assert.AreEqual("False", (string)element.Attribute(xaml + "Load"), name + " must not be eagerly constructed by InitializeComponent.");
+            }
+
+            var preview = document.Descendants().Single(element => (string)element.Attribute(xaml + "Name") == "AiTaskPolicyPreview");
+            Assert.IsNull(preview.Attribute("Text"), "A hidden Markdown preview must not bind and parse every policy keystroke.");
         }
 
         [TestMethod]

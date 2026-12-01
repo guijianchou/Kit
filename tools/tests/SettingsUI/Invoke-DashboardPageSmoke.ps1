@@ -6,6 +6,7 @@ param(
     [ValidateRange(30, 600)]
     [int]$TimeoutSeconds = 120,
     [switch]$LayoutOnly,
+    [switch]$LifecycleOnly,
     [string]$RuntimeRoot = '',
     [string]$WorkingDirectory = ''
 )
@@ -15,6 +16,8 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $runtimeRoot = if ($RuntimeRoot) { (Resolve-Path -LiteralPath $RuntimeRoot).ProviderPath } else { Join-Path $repoRoot "x64\$Configuration\WinUI3Apps" }
 $launchDirectory = if ($WorkingDirectory) { (Resolve-Path -LiteralPath $WorkingDirectory).ProviderPath } else { $runtimeRoot }
 $reportRoot = Join-Path $repoRoot "TestResults\Dashboard\$Language"
+if ($LifecycleOnly) { $reportRoot = Join-Path $reportRoot 'lifecycle' }
+if ($LifecycleOnly -and $LayoutOnly) { throw 'Choose LifecycleOnly or LayoutOnly, not both.' }
 $testName = 'DashboardPageSmoke'
 $temporaryFiles = @('.dll', '.exe', '.deps.json', '.runtimeconfig.json', '.pri') | ForEach-Object { Join-Path $runtimeRoot ($testName + $_) }
 if (@(Get-Process Kit,Kit.Settings,DashboardPageSmoke -ErrorAction SilentlyContinue).Count) {
@@ -48,6 +51,7 @@ foreach ($name in @('settings.json', 'settings-placement.json', 'log_settings.js
 }
 $previousOutput = $env:KIT_DASHBOARD_TEST_OUTPUT
 $previousLayoutMode = $env:KIT_DASHBOARD_LAYOUT_ONLY
+$previousLifecycleMode = $env:KIT_DASHBOARD_LIFECYCLE_ONLY
 $testProcess = $null
 try {
     [IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA 'Kit\language.json'), ('{"language":"' + $Language + '"}'))
@@ -78,6 +82,7 @@ try {
     }
     $env:KIT_DASHBOARD_TEST_OUTPUT = $reportRoot
     $env:KIT_DASHBOARD_LAYOUT_ONLY = if ($LayoutOnly) { '1' } else { '0' }
+    $env:KIT_DASHBOARD_LIFECYCLE_ONLY = if ($LifecycleOnly) { '1' } else { '0' }
     # Release Settings requires the Runner launch contract; use private, unused pipes.
     $pipeSuffix = [guid]::NewGuid().ToString('N')
     $launchArguments = @("\\.\pipe\KitPageSmokeRunner-$pipeSuffix", "\\.\pipe\KitPageSmokeSettings-$pipeSuffix", "$PID", 'system', 'false', 'false', 'false')
@@ -112,6 +117,7 @@ try {
     if ($testProcess -and -not $testProcess.HasExited) { $testProcess.Kill(); $testProcess.WaitForExit(5000) | Out-Null }
     $env:KIT_DASHBOARD_TEST_OUTPUT = $previousOutput
     $env:KIT_DASHBOARD_LAYOUT_ONLY = $previousLayoutMode
+    $env:KIT_DASHBOARD_LIFECYCLE_ONLY = $previousLifecycleMode
     foreach ($path in $backups.Keys) {
         if ($null -ne $backups[$path]) { [IO.File]::WriteAllBytes($path, $backups[$path]) }
         elseif (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }

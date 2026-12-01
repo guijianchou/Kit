@@ -266,7 +266,9 @@ public sealed partial class AIHubPageViewModel
         },
         () => CanConfigureAudit);
 
-    public ObservableCollection<AuditIssueEnhanced> OverviewFindings { get; } = new();
+    private readonly AIHubPresentationCollection<AuditIssueEnhanced> _overviewFindings = new();
+
+    public ObservableCollection<AuditIssueEnhanced> OverviewFindings => _overviewFindings;
 
     public bool HasOverviewFindings => OverviewFindings.Count > 0;
 
@@ -662,11 +664,9 @@ public sealed partial class AIHubPageViewModel
 
     private void RebuildOverviewFindings(IReadOnlyList<AuditIssueEnhanced> ordered)
     {
-        OverviewFindings.Clear();
-        foreach (var issue in ordered)
-        {
-            OverviewFindings.Add(issue);
-        }
+        // One reset preserves the complete result set without rebuilding the
+        // bound list once for every restored or filtered finding.
+        _overviewFindings.ReplaceWith(ordered);
 
         RebuildRelatedEvidence();
 

@@ -511,6 +511,141 @@ public sealed class KernelExecutionTests
     [TestMethod]
     [DataRow("codex")]
     [DataRow("pi")]
+    public async Task CompletedNativeResponseGetsBoundedTimeToExitPastRouteDeadline(string kernel)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        var messages = new ConcurrentQueue<string>();
+        KernelExecutionResult result = await fixture.Dispatcher.ExecuteAsync(kernel, KernelFixture.Target("completion-delay"),
+            "input", 3, messages.Enqueue);
+
+        Assert.IsTrue(result.IsSuccess, result.ErrorMessage);
+        Assert.AreEqual("{\"issues\":[]}", result.Output);
+        Assert.IsFalse(result.CanFailover);
+        AiRouteDiagnostics diagnostics = result.Diagnostics!;
+        Assert.IsTrue(diagnostics.CompletionGraceMilliseconds is > 0 and <= 5_000);
+        Assert.IsTrue(diagnostics.NativeCompletionMilliseconds is >= 0 and < 3_000);
+        Assert.IsTrue(diagnostics.ProcessExitMilliseconds > 3_000);
+        Assert.IsTrue(diagnostics.ProcessExitMilliseconds - diagnostics.NativeCompletionMilliseconds >= 3_000,
+            "The delayed native exit must be visible separately from response validation and request cleanup.");
+        Assert.IsTrue(diagnostics.PipesDrainedMilliseconds >= diagnostics.NativeCompletionMilliseconds);
+        Assert.IsTrue(diagnostics.ProcessCleanupMilliseconds >= 0);
+        Assert.IsTrue(diagnostics.ResponseValidationMilliseconds >= 0);
+        Assert.IsTrue(diagnostics.RequestCleanupMilliseconds >= 0);
+        Assert.AreEqual("none", diagnostics.CancellationSource);
+        Assert.IsTrue(messages.Any(message => message.Contains("processExitedMs=", StringComparison.Ordinal)
+            && message.Contains("responseValidationMs=", StringComparison.Ordinal)));
+        Assert.AreEqual(0, Directory.GetDirectories(fixture.RequestRoot).Length);
+    }
+
+    [TestMethod]
+    public async Task LargePiAgentEndReceivesTheSameCompletionGrace()
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        string payload = "{\"text\":\"" + new string('x', 20_000) + "\"}";
+        await fixture.SetResponseAsync(payload);
+
+        KernelExecutionResult result = await fixture.Dispatcher.ExecuteAsync("pi", KernelFixture.Target("completion-large"), "input", 3);
+
+        Assert.IsTrue(result.IsSuccess, result.ErrorMessage);
+        Assert.AreEqual(payload, result.Output);
+        Assert.IsTrue(result.Diagnostics!.CompletionGraceMilliseconds > 0);
+        Assert.IsTrue(result.Diagnostics.ProcessExitMilliseconds > 3_000);
+    }
+
+    [TestMethod]
+    [DataRow("codex")]
+    [DataRow("pi")]
+    public async Task RepeatedCompletionsCannotKeepAHungNativeProcessAlive(string kernel)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        KernelExecutionResult result = await fixture.Dispatcher.ExecuteAsync(kernel, KernelFixture.Target("completion-repeat"), "input", 3);
+
+        Assert.AreEqual(AiErrorCode.Timeout, result.ErrorCode);
+        Assert.AreEqual(string.Empty, result.Output);
+        Assert.IsTrue(result.Diagnostics!.CompletionGraceMilliseconds > 0);
+        Assert.IsTrue(result.Diagnostics.ElapsedMilliseconds - result.Diagnostics.NativeCompletionMilliseconds < 7_000,
+            "Duplicate completion events must not renew the five second allowance.");
+        Assert.AreEqual("routeDeadline", result.Diagnostics.CancellationSource);
+        fixture.AssertChildrenExited();
+        Assert.AreEqual(0, Directory.GetDirectories(fixture.RequestRoot).Length);
+    }
+
+    [TestMethod]
+    [DataRow("codex", "failed-completion-wait")]
+    [DataRow("pi", "failed-completion-wait")]
+    [DataRow("codex", "empty-completion-wait")]
+    [DataRow("pi", "empty-completion-wait")]
+    public async Task UnsuccessfulCompletionCannotExtendTheRouteDeadline(string kernel, string scenario)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        KernelExecutionResult result = await fixture.Dispatcher.ExecuteAsync(kernel, KernelFixture.Target(scenario), "input", 2);
+
+        Assert.AreEqual(AiErrorCode.Timeout, result.ErrorCode);
+        Assert.IsNull(result.Diagnostics!.NativeCompletionMilliseconds);
+        Assert.AreEqual(0L, result.Diagnostics.CompletionGraceMilliseconds);
+        Assert.AreEqual("routeDeadline", result.Diagnostics.CancellationSource);
+        Assert.AreEqual(0, Directory.GetDirectories(fixture.RequestRoot).Length);
+    }
+
+    [TestMethod]
+    [DataRow("codex")]
+    [DataRow("pi")]
+    public async Task CallerCancellationStillTerminatesNativeCompletionGrace(string kernel)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        using var cancellation = new CancellationTokenSource();
+        KernelExecutionResult result = await fixture.Dispatcher.ExecuteAsync(kernel, KernelFixture.Target("completion-hang"), "input", 3,
+            message =>
+            {
+                if (message.Contains("event=completed,", StringComparison.Ordinal))
+                {
+                    cancellation.CancelAfter(TimeSpan.FromMilliseconds(3_200));
+                }
+            }, cancellation.Token);
+
+        Assert.AreEqual(AiErrorCode.Cancelled, result.ErrorCode);
+        Assert.IsFalse(result.CanFailover);
+        Assert.AreEqual(string.Empty, result.Output);
+        Assert.IsTrue(result.Diagnostics!.CompletionGraceMilliseconds > 0);
+        Assert.IsTrue(result.Diagnostics.ElapsedMilliseconds > 3_000,
+            "Cancellation must interrupt the extra allowance after the original route deadline.");
+        Assert.AreEqual("upstream", result.Diagnostics.CancellationSource);
+        fixture.AssertChildrenExited();
+        Assert.AreEqual(0, Directory.GetDirectories(fixture.RequestRoot).Length);
+    }
+
+    [TestMethod]
+    public void EarlyCompletionKeepsTheExistingRouteBudget()
+    {
+        var elapsed = Stopwatch.StartNew();
+        using var deadline = new RouteExecutionDeadline(TimeSpan.FromSeconds(30), elapsed);
+        deadline.ObserveSuccessfulCompletion();
+        Assert.IsNotNull(deadline.CompletionElapsedMilliseconds);
+        Assert.AreEqual(0L, deadline.ExtensionMilliseconds);
+        Assert.IsFalse(deadline.IsCancellationRequested);
+    }
+
+    [TestMethod]
+    public async Task LateCompletionCannotReviveAnExpiredDeadline()
+    {
+        var elapsed = Stopwatch.StartNew();
+        using var deadline = new RouteExecutionDeadline(TimeSpan.FromMilliseconds(20), elapsed);
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, deadline.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+        }
+
+        deadline.ObserveSuccessfulCompletion();
+        Assert.AreEqual(0L, deadline.ExtensionMilliseconds);
+        Assert.IsTrue(deadline.IsCancellationRequested);
+    }
+
+    [TestMethod]
+    [DataRow("codex")]
+    [DataRow("pi")]
     public async Task CallerCancellationDuringCleanupStillDiscardsACompletedResponse(string kernel)
     {
         using KernelFixture fixture = await KernelFixture.CreateAsync();

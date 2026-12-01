@@ -75,7 +75,7 @@ public sealed partial class WingetViewModel
     public string ReadinessTone => !IsEnabled ? "Neutral" :
         !connected ? string.IsNullOrWhiteSpace(connectionError) ? "Accent" : "Warning" :
         IsAwaitingDetection ? "Accent" :
-        status.Availability is not { IsAvailable: true } ? "Warning" : IsBusy ? "Accent" : "Success";
+        status.Availability is not { IsAvailable: true } ? "Warning" : "Success";
 
     public string ReadinessGlyph => ReadinessTone switch
     {

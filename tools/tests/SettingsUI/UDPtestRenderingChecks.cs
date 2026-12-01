@@ -24,6 +24,7 @@ using UDPtestLib.Core;
 
 internal static class UDPtestRenderingChecks
 {
+    private static readonly bool LoadingBaseline = Environment.GetEnvironmentVariable("KIT_LOADING_BASELINE") == "1";
     internal static async Task Run(string report)
     {
         NavigationService.Navigate(typeof(UDPtestPage));
@@ -123,6 +124,30 @@ internal static class UDPtestRenderingChecks
         redraw.Invoke(page, null);
         Require(!ReferenceEquals(previousGeometry, curve.Data), "New data did not invalidate the chart cache.");
         await DrainLowPriority();
+        Require(viewModel.PeakRttText != "--" && viewModel.PeriodAvgText != "--", "Fresh samples did not populate the selected window summaries.");
+        viewModel.SetPageActive(false);
+        var retainedSamples = (Queue<(string LineId, DateTimeOffset Timestamp, double Rtt, bool IsSuccess)>)Field(viewModel, "_chartSamples");
+        lock (retainedSamples)
+        {
+            // Advance the retained fixture past the window without waiting a
+            // minute or committing a new observation while the page is hidden.
+            var expiredSamples = retainedSamples.ToArray();
+            retainedSamples.Clear();
+            foreach (var sample in expiredSamples)
+            {
+                retainedSamples.Enqueue((sample.LineId, sample.Timestamp.AddSeconds(-viewModel.SelectedPeriodSeconds - 1), sample.Rtt, sample.IsSuccess));
+            }
+        }
+
+        var chartVersion = typeof(UDPtestViewModel).GetField("_chartDataVersion", BindingFlags.NonPublic | BindingFlags.Instance);
+        chartVersion.SetValue(viewModel, (long)chartVersion.GetValue(viewModel) + 1);
+        Require(((IDictionary)Field(viewModel, "_pendingSnapshots")).Count == 0 && pendingBars.Count == 0,
+            "Window-expiry return must have no new snapshots or history bars to replay.");
+        Require(viewModel.GetCurrentChartPoints().Count == 0, "The retained fixture did not expire beyond its selected window.");
+        viewModel.SetPageActive(true);
+        await DrainLowPriority();
+        Require(viewModel.PeakRttText == "--" && viewModel.PeriodAvgText == "--",
+            "Returning to a stopped session must expire peak and period-average text even without new measurements.");
         File.AppendAllText(report, "UDPtest rendering: hidden sampling, deferred activation, one batch, bounded history, window expiry and geometry reuse PASS\n");
         File.AppendAllText(report, "UDPtest status: left-to-right growth, chronological overflow and narrow-width drawing PASS\n");
     }
@@ -232,10 +257,27 @@ internal static class UDPtestRenderingChecks
             Require(rowNotifications == 0 && tcpLine.AverageRtt == "20 ms" && udpLine.AverageRtt == "30 ms",
                 "Background snapshots changed hidden row controls before activation.");
 
+            var resumeWatch = Stopwatch.StartNew();
+            var firstReturnFrame = new TaskCompletionSource<bool>();
+            EventHandler<object> firstFrame = (_, _) =>
+            {
+                if (page.IsLoaded && ReferenceEquals(NavigationService.Frame.Content, page))
+                    firstReturnFrame.TrySetResult(tcpLine.AverageRtt == "20 ms" && udpLine.AverageRtt == "30 ms");
+            };
+            CompositionTarget.Rendering += firstFrame;
             Require(NavigationService.Navigate(typeof(UDPtestPage)), "Could not return to pending UDPtest snapshots.");
+            long navigateMs = resumeWatch.ElapsedMilliseconds;
             await WaitForLoaded(page);
+            long loadedMs = resumeWatch.ElapsedMilliseconds;
+            bool retainedFirstFrame;
+            try { retainedFirstFrame = await firstReturnFrame.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            finally { CompositionTarget.Rendering -= firstFrame; }
+            long frameMs = resumeWatch.ElapsedMilliseconds;
+            if (!LoadingBaseline) Require(retainedFirstFrame, "The cached return frame must precede replaying background snapshots.");
+            await DrainLowPriority();
             await DrainLowPriority();
             await NextFrame(page);
+            File.AppendAllText(report, $"UDPtest pending-history return: navigate={navigateMs}ms, loaded={loadedMs}ms, rendering={frameMs}ms, latest-data={resumeWatch.ElapsedMilliseconds}ms, retainedFirstFrame={retainedFirstFrame}, baseline={LoadingBaseline}\n");
             CheckRetainedRows();
             Require(rowNotifications > 0 && tcpLine.AverageRtt == "80 ms" && udpLine.AverageRtt == "60 ms" &&
                 tcpLine.RecentBars.Count == 2 && udpLine.RecentBars.Count == 3,

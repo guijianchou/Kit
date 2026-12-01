@@ -20,9 +20,16 @@ namespace Kit.Settings.UI.Controls
     public sealed partial class QuickAccessList : UserControl
     {
         private static readonly ConditionalWeakTable<Image, IconState> IconStates = new();
+        private static int _nextDiagnosticId;
+        private readonly int _diagnosticId = Interlocked.Increment(ref _nextDiagnosticId);
         private readonly List<(FrameworkElement Element, long Token)> _themeSubscriptions = new();
         private bool _themeRefreshQueued;
         private int _themeObservationGeneration;
+        private int _mountCount;
+        private int _reusedMounts;
+        private int _decodeStarts;
+        private int _decodeRetries;
+        private int _decodeFailures;
 
         public QuickAccessList()
         {
@@ -65,6 +72,7 @@ namespace Kit.Settings.UI.Controls
             if (sender is Image image)
             {
                 var state = IconStates.GetValue(image, _ => new IconState());
+                state.Owner = this;
                 if (!state.ObservingPath)
                 {
                     state.ObservingPath = true;
@@ -115,10 +123,20 @@ namespace Kit.Settings.UI.Controls
         private void OnQuickAccessListLoaded(object sender, RoutedEventArgs e)
         {
             ObserveThemeAncestors();
+            _mountCount++;
+            int generation = _themeObservationGeneration;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (IsLoaded && generation == _themeObservationGeneration)
+                {
+                    LogIconSummary("mounted");
+                }
+            });
         }
 
         private void OnQuickAccessListUnloaded(object sender, RoutedEventArgs e)
         {
+            LogIconSummary("unmounted");
             _themeObservationGeneration++;
             _themeRefreshQueued = false;
             foreach (var subscription in _themeSubscriptions)
@@ -127,6 +145,14 @@ namespace Kit.Settings.UI.Controls
             }
 
             _themeSubscriptions.Clear();
+        }
+
+        private void LogIconSummary(string phase)
+        {
+            // Lifetime counters distinguish retained pixels from a fresh decode without
+            // walking the visual tree or logging every icon/layout callback.
+            string summary = $"QA_ICONS: instance={_diagnosticId}, mount={_mountCount}, phase={phase}, reusedMounts={_reusedMounts}, decodeStarts={_decodeStarts}, retries={_decodeRetries}, failures={_decodeFailures}";
+            _ = Task.Run(() => Logger.LogInfo(summary));
         }
 
         private void OnActualThemeChanged(FrameworkElement sender, object args)
@@ -243,6 +269,11 @@ namespace Kit.Settings.UI.Controls
 
             if (state.Source != null && state.Uri == iconUri)
             {
+                if (refreshSurface && state.Owner is { } owner)
+                {
+                    owner._reusedMounts++;
+                }
+
                 if (!ReferenceEquals(image.Source, state.Source))
                 {
                     image.Source = state.Source;
@@ -275,6 +306,15 @@ namespace Kit.Settings.UI.Controls
             }
 
             long generation = state.Generation;
+            if (state.Owner is { } list)
+            {
+                list._decodeStarts++;
+                if (!requestChanged)
+                {
+                    list._decodeRetries++;
+                }
+            }
+
             var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             state.LoadCancellation = cancellation;
             _ = LoadIconAsync(image, state, iconUri, generation, cancellation, image.DispatcherQueue);
@@ -329,6 +369,11 @@ namespace Kit.Settings.UI.Controls
                 {
                     if (generation == state.Generation)
                     {
+                        if (state.Owner is { } owner)
+                        {
+                            owner._decodeFailures++;
+                        }
+
                         Logger.LogError($"Could not load quick-access icon {uri} while {stage}.", ex);
                     }
                 }).ConfigureAwait(false);
@@ -399,6 +444,8 @@ namespace Kit.Settings.UI.Controls
 
         private sealed class IconState
         {
+            public QuickAccessList? Owner { get; set; }
+
             public bool ObservingPath { get; set; }
 
             public bool Mounted { get; set; }

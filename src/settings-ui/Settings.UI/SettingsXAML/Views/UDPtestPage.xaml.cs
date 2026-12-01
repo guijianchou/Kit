@@ -6,9 +6,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Kit.Settings.UI.Helpers;
 using Kit.Settings.UI.Library;
 using Kit.Settings.UI.Services;
@@ -54,6 +56,10 @@ namespace Kit.Settings.UI.Views
 
         private readonly MainWindow _settingsWindow;
         private int _chartRedrawQueued;
+        private bool _activationFramePending;
+        private bool _presentationReady;
+        private int _activationGeneration;
+        private long _activationStarted;
         private ElementTheme? _lastAppliedTheme;
         private (long Version, string? LineId, int Period, double Width, double Height, long WindowSecond)? _lastChartKey;
 
@@ -77,6 +83,7 @@ namespace Kit.Settings.UI.Views
 
             ActualThemeChanged -= OnUDPtestActualThemeChanged;
             InfoTeachingTip.IsOpen = false;
+            CancelPageActivation();
             ViewModel.SetPageActive(false);
         }
 
@@ -107,6 +114,7 @@ namespace Kit.Settings.UI.Views
             {
                 if (!_settingsWindow.AppWindow.IsVisible)
                 {
+                    CancelPageActivation();
                     ViewModel.SetPageActive(false);
                 }
 
@@ -114,6 +122,7 @@ namespace Kit.Settings.UI.Views
             }
 
             _settingsWindow.Closed -= OnSettingsWindowClosed;
+            CancelPageActivation();
             _settingsWindow.Activated -= OnSettingsWindowActivated;
             _settingsWindow.AppWindow.Changed -= OnSettingsWindowChanged;
             ActualThemeChanged -= OnUDPtestActualThemeChanged;
@@ -133,7 +142,47 @@ namespace Kit.Settings.UI.Views
         {
             bool visible = _settingsWindow.AppWindow.IsVisible &&
                 _settingsWindow.AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
-            ViewModel.SetPageActive(IsLoaded && visible);
+            if (!IsLoaded || !visible)
+            {
+                CancelPageActivation();
+                ViewModel.SetPageActive(false);
+            }
+            else if (!_presentationReady && !_activationFramePending)
+            {
+                // Reattach retained rows first. Replaying hidden measurements can
+                // update every row and graph, so keep it out of the return frame.
+                _activationFramePending = true;
+                _activationStarted = Stopwatch.GetTimestamp();
+                CompositionTarget.Rendering += OnActivationFrame;
+            }
+        }
+
+        private void OnActivationFrame(object? sender, object args)
+        {
+            CompositionTarget.Rendering -= OnActivationFrame;
+            int generation = _activationGeneration;
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                if (generation != _activationGeneration || !IsLoaded || !_settingsWindow.AppWindow.IsVisible)
+                {
+                    return;
+                }
+
+                _activationFramePending = false;
+                _presentationReady = true;
+                ViewModel.SetPageActive(true);
+                OnHealthChartNeedsRedraw();
+                string timing = $"UDPTEST_LOADING: stage=presentation-resumed; elapsedMs={Stopwatch.GetElapsedTime(_activationStarted).TotalMilliseconds:F1}";
+                _ = Task.Run(() => ManagedCommon.Logger.LogInfo(timing));
+            });
+        }
+
+        private void CancelPageActivation()
+        {
+            _activationGeneration++;
+            _activationFramePending = false;
+            _presentationReady = false;
+            CompositionTarget.Rendering -= OnActivationFrame;
         }
 
         public void RefreshEnabledState()
@@ -331,7 +380,7 @@ namespace Kit.Settings.UI.Views
 
         private void RedrawHealthChart()
         {
-            if (!IsLoaded || !_settingsWindow.AppWindow.IsVisible)
+            if (!_presentationReady || !IsLoaded || !_settingsWindow.AppWindow.IsVisible)
             {
                 return;
             }

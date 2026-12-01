@@ -359,6 +359,7 @@ public sealed partial class AIHubPageViewModel
         if (!active)
         {
             _allIssues.SetActive(false);
+            _overviewFindings.SetActive(false);
             _optimizationCandidates.SetActive(false);
             _aiReportFindings.SetActive(false);
             _presentation.SetActive(false);
@@ -380,6 +381,7 @@ public sealed partial class AIHubPageViewModel
         }, () =>
         {
             _allIssues.SetActive(true);
+            _overviewFindings.SetActive(true, publishPending: !_presentation.HasPending(AIHubPresentationPart.Audit));
             _optimizationCandidates.SetActive(true);
             _aiReportFindings.SetActive(true, publishPending: !_presentation.HasPending(AIHubPresentationPart.Report));
         });

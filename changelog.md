@@ -4,6 +4,13 @@
 
 ## English
 
+### Unreleased
+
+- **Loading follow-up:** defer the AI Hub history calendar and directory summaries until opened, batch restored findings, and warm the unused analysis tab only after input is idle. Present retained UDPtest rows before applying hidden measurements and redrawing charts.
+- **WinGet status:** keep service readiness separate from package-operation progress. Checking, downloading and installing retain the Ready badge while the operation area shows progress and cancellation.
+- **AI completion:** grant a single bounded cleanup allowance after successful native completion near the route deadline; retain caller cancellation, task deadlines, result validation and process cleanup. Record native completion, exit, pipe drain, validation and cleanup timings.
+- **Diagnostics:** read active product logs with shared handles, continue after individual read failures, and summarize first/repeat navigation and loading stages. Export bounded exception counts in the background with sampled business frames; keep request content and credentials out of the diagnostics archive.
+
 ### 3.8.2 (2026-11-30)
 
 - **Settings and Home reuse:** retain Settings and its visited pages when closed to the tray, while preserving real shutdown and settings flush. Open Settings immediately on a single tray click when Quick Access is disabled, and use the existing IPC path for Quick Access navigation. Home shares recent direct/proxy observations and in-flight requests, and retains decoded Quick Access icon pixels across navigation instead of clearing and reloading each image.
@@ -1089,6 +1096,13 @@ Consolidates the changes developed in 3.6.4–3.6.8 since the 3.6.3 release.
 ---
 
 ## 中文
+
+### 未发布
+
+- **加载优化跟进：**AI Hub 的历史日历、目录摘要按使用创建，批量发布恢复的问题列表，输入空闲后才预热未访问的分析标签。UDPtest 返回时先呈现保留的行，再应用隐藏期间的测量和刷新图表。
+- **WinGet 状态：**服务就绪状态与软件操作进度分离；检查、下载和安装期间顶部保持“就绪”，操作区域继续显示进度和取消入口。
+- **AI 完成收尾：**原生请求在路由截止前成功完成时，提供一次有上限的收尾宽限；保留用户取消、任务总期限、结果校验与进程清理。补充完成、退出、管道排空、校验和清理耗时。
+- **诊断：**共享读取运行中的产品日志，单文件读取失败不再终止汇总，并统计首次/再次导航和加载阶段。异常计数改为后台有界导出，保留少量业务调用帧；诊断归档排除请求内容和凭据。
 
 ## 更新日志
 

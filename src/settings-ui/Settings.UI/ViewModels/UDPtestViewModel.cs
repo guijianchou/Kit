@@ -72,6 +72,7 @@ namespace Kit.Settings.UI.ViewModels
         private UdpAssessment? _pendingUdpAssessment;
         private NatAssessment? _pendingNatAssessment;
         private int _snapshotRefreshQueued;
+        private bool _logNextSnapshotResume;
         private long _chartDataVersion;
 
         private UDPtestSettings _settings;
@@ -256,6 +257,7 @@ namespace Kit.Settings.UI.ViewModels
             }
 
             // Let navigation finish before applying the latest background observations.
+            _logNextSnapshotResume = true;
             QueueSnapshotRefresh();
             if (_state == MonitorRunState.Running)
             {
@@ -1059,6 +1061,10 @@ namespace Kit.Settings.UI.ViewModels
                 return;
             }
 
+            bool logResume = _logNextSnapshotResume;
+            _logNextSnapshotResume = false;
+            long started = logResume ? Stopwatch.GetTimestamp() : 0;
+
             LineMetricSnapshot[] snapshots;
             Dictionary<string, LineMetricSnapshot[]> resultBars;
             UdpAssessment? udpAssessment;
@@ -1101,10 +1107,21 @@ namespace Kit.Settings.UI.ViewModels
                 NatTypeText = LocalizedNatType(natAssessment.Type);
             }
 
+            // The selected time window advances even when a stopped session has
+            // no pending measurements. Expire its peak/average on page return.
             UpdateHealthCard();
-            UpdateNodeVerification();
-            UpdateAssessmentPresentation();
+            if (snapshots.Length > 0 || udpAssessment is not null || natAssessment is not null)
+            {
+                UpdateNodeVerification();
+                UpdateAssessmentPresentation();
+            }
+
             HealthChartNeedsRedraw?.Invoke();
+            if (logResume)
+            {
+                string timing = $"UDPTEST_LOADING: stage=snapshots-applied; rows={snapshots.Length}; historyBars={resultBars.Values.Sum(bars => bars.Length)}; elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}";
+                _ = Task.Run(() => Logger.LogInfo(timing));
+            }
         }
 
         private static string LocalizedUdpAssessment(string state) => state switch

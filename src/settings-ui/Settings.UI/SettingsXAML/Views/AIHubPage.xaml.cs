@@ -20,6 +20,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace Kit.Settings.UI.Views;
@@ -67,6 +68,10 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
         _settingsWindow.AppWindow.Changed += OnWindowChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        AddHandler(PointerMovedEvent, new PointerEventHandler(OnTabWarmupInput), handledEventsToo: true);
+        AddHandler(PointerPressedEvent, new PointerEventHandler(OnTabWarmupInput), handledEventsToo: true);
+        AddHandler(PointerWheelChangedEvent, new PointerEventHandler(OnTabWarmupInput), handledEventsToo: true);
+        AddHandler(KeyDownEvent, new KeyEventHandler(OnTabWarmupInput), handledEventsToo: true);
     }
 
     public Visibility TaskRunningVisibility(bool scanning, bool analyzing) => scanning || analyzing ? Visibility.Visible : Visibility.Collapsed;
@@ -312,6 +317,10 @@ public sealed partial class AIHubPage : NavigablePage, IRefreshablePage, ILiveLo
         _settingsWindow.AppWindow.Changed -= OnWindowChanged;
         Loaded -= OnLoaded;
         Unloaded -= OnUnloaded;
+        RemoveHandler(PointerMovedEvent, new PointerEventHandler(OnTabWarmupInput));
+        RemoveHandler(PointerPressedEvent, new PointerEventHandler(OnTabWarmupInput));
+        RemoveHandler(PointerWheelChangedEvent, new PointerEventHandler(OnTabWarmupInput));
+        RemoveHandler(KeyDownEvent, new KeyEventHandler(OnTabWarmupInput));
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         ViewModel.AiHub.PropertyChanged -= OnTaskPolicyPreviewChanged;
         ViewModel.RequestJumpToAiReport -= OnRequestJumpToAiReport;

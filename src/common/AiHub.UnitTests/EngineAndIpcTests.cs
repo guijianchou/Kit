@@ -597,6 +597,29 @@ public sealed class EngineAndIpcTests
         Assert.AreEqual("taskDeadline", route.Diagnostics?.CancellationSource);
     }
 
+    [TestMethod]
+    [DataRow("codex")]
+    [DataRow("pi")]
+    public async Task TaskDeadlineRemainsEffectiveDuringNativeCompletionGrace(string kernel)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        using var engine = await CreateEngineAsync(fixture, "completion-hang", fallback: true, kernel: kernel);
+        await fixture.SetResponseAsync(ValidReport);
+        var result = await engine.ExecuteTaskAsync("Sample", "diagnostic", new[] { new TestInput("sample", string.Empty, string.Empty) }, Schema(),
+            new AiTaskOptions { TimeoutSeconds = 3, RouteTimeoutSeconds = 2, AllowTimeoutFailover = true });
+
+        Assert.AreEqual(AiErrorCode.Timeout, result.ErrorCode);
+        Assert.AreEqual("taskDeadline", result.Diagnostics?.CancellationSource);
+        AiDiagnosticRecord route = engine.Diagnostics.GetSnapshot().RecentRecords.Single(record => record.Kind == "route");
+        Assert.AreEqual(AiErrorCode.Timeout, route.ErrorCode);
+        Assert.IsTrue(route.Diagnostics!.CompletionGraceMilliseconds > 0);
+        Assert.AreEqual("taskDeadline", route.Diagnostics.CancellationSource);
+        Assert.AreEqual(1, Directory.GetFiles(fixture.RequestRoot, "capture-*.json").Length,
+            "The total task deadline must never authorize a second route.");
+        fixture.AssertChildrenExited();
+        Assert.AreEqual(0, Directory.GetDirectories(fixture.RequestRoot).Length);
+    }
+
     private static AiTaskSchema<TestInput, AiTaskReport> Schema() => AiTaskReport.CreateSchema(EngineTestJsonContext.Default.TestInput);
 
     private static JsonDocument ReadInputRecords(JsonDocument capture)

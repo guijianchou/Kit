@@ -383,7 +383,7 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
 
             if (command is "detect" or "check")
             {
-                var availability = await GetAvailabilityAsync(token).ConfigureAwait(false);
+                var availability = await GetAvailabilityAsync(operationId, token).ConfigureAwait(false);
                 lock (_gate)
                 {
                     _status = _status with { Availability = availability, Phase = command == "check" ? "Checking" : "Completed" };
@@ -564,8 +564,11 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
         }
     }
 
-    private async Task<WingetAvailability> GetAvailabilityAsync(CancellationToken token)
+    private async Task<WingetAvailability> GetAvailabilityAsync(string operationId, CancellationToken token)
     {
+        WingetAvailability? cached = null;
+        string reason = "missing-or-invalidated";
+        long? ageMilliseconds = null;
         lock (_gate)
         {
             // Readiness belongs to the service lifetime, not to a settings page.
@@ -573,16 +576,32 @@ internal sealed partial class WingetServiceRuntime : IAsyncDisposable
             if (_availabilityDetectedUtc is { } detected && _status.Availability is { IsAvailable: true } available)
             {
                 var age = _utcNow() - detected;
+                ageMilliseconds = (long)age.TotalMilliseconds;
                 if (age >= TimeSpan.Zero && age < AvailabilityLifetime)
                 {
-                    token.ThrowIfCancellationRequested();
-                    return available;
+                    cached = available;
+                    reason = "fresh";
+                }
+                else
+                {
+                    reason = age < TimeSpan.Zero ? "clock-reversed" : "expired";
                 }
             }
         }
 
+        // Only actual operations enter this path; status polling never logs cache hits.
+        // Keep disk I/O outside the status/cancellation lock.
+        Logger.LogInfo($"[Winget] operation={operationId}; stage=availability; cache={(cached is null ? "miss" : "hit")}; reason={reason}; ageMs={ageMilliseconds}");
+        token.ThrowIfCancellationRequested();
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        var elapsed = Stopwatch.StartNew();
         var refreshed = await _client.DetectAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        Logger.LogInfo($"[Winget] operation={operationId}; stage=availability-complete; elapsedMs={elapsed.ElapsedMilliseconds}; available={refreshed.IsAvailable}");
         lock (_gate)
         {
             _availabilityDetectedUtc = refreshed.IsAvailable ? _utcNow() : null;

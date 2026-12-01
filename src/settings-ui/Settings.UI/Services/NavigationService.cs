@@ -3,7 +3,10 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -19,6 +22,8 @@ namespace Kit.Settings.UI.Services
         // Pages are cached once per type. Bound the separate navigation journal too,
         // so repeated plugin switches cannot retain an unlimited set of parameters.
         internal const int MaximumHistoryEntries = 16;
+
+        private static readonly Dictionary<Type, int> PageVisits = new();
 
         public static event NavigatedEventHandler Navigated;
 
@@ -96,6 +101,8 @@ namespace Kit.Settings.UI.Services
 
             long constructedMs = stopwatch.ElapsedMilliseconds;
             long sequence = navigationSequence;
+            int visit = PageVisits.TryGetValue(pageType, out int visits) ? visits + 1 : 1;
+            PageVisits[pageType] = visit;
 
             void Cancel()
             {
@@ -121,22 +128,31 @@ namespace Kit.Settings.UI.Services
                         return;
                     }
 
-                    try
+                    long postRenderQueueMs = stopwatch.ElapsedMilliseconds - renderingMs;
+
+                    // Reading process counters and flushing a log are diagnostic work.
+                    // Do both away from the UI dispatcher, including for cached pages.
+                    _ = Task.Run(() =>
                     {
-                        using var process = Process.GetCurrentProcess();
-                        ManagedCommon.Logger.LogInfo($"NAV_FRAME: {sourcePage} -> {pageType.Name}, render callback at {renderingMs}ms, workingSetMiB={process.WorkingSet64 / (1024 * 1024)}, privateMiB={process.PrivateMemorySize64 / (1024 * 1024)}, managedMiB={GC.GetTotalMemory(false) / (1024 * 1024)}");
-                    }
-                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-                    {
-                        // Diagnostics must not interfere with navigation or shutdown.
-                    }
+                        try
+                        {
+                            using var process = Process.GetCurrentProcess();
+                            long sampleDelayMs = stopwatch.ElapsedMilliseconds - renderingMs;
+                            long sampleSequence = Interlocked.Read(ref navigationSequence);
+                            ManagedCommon.Logger.LogInfo($"NAV_FRAME: {sourcePage} -> {pageType.Name}, render callback at {renderingMs}ms, workingSetMiB={process.WorkingSet64 / (1024 * 1024)}, privateMiB={process.PrivateMemorySize64 / (1024 * 1024)}, managedMiB={GC.GetTotalMemory(false) / (1024 * 1024)}, sequence={sequence}, visit={visit}, postRenderQueueMs={postRenderQueueMs}, memorySampleDelayMs={sampleDelayMs}, memorySampleSequence={sampleSequence}");
+                        }
+                        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                        {
+                            // Diagnostics must not interfere with navigation or shutdown.
+                        }
+                    });
                 });
             }
 
             void OnLoaded(object sender, RoutedEventArgs e)
             {
                 page.Loaded -= OnLoaded;
-                ManagedCommon.Logger.LogInfo($"NAV_TIMING: {pageType.Name} loaded in {stopwatch.ElapsedMilliseconds}ms (navigate {constructedMs}ms)");
+                ManagedCommon.Logger.LogInfo($"NAV_TIMING: {pageType.Name} loaded in {stopwatch.ElapsedMilliseconds}ms (navigate {constructedMs}ms), sequence={sequence}, visit={visit}");
                 CompositionTarget.Rendering += OnRendering;
             }
 

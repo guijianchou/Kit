@@ -28,7 +28,18 @@ public sealed class AiDiagnosticsTests
         Guid parentId = Guid.NewGuid();
         Guid workerId = Guid.NewGuid();
         Guid attemptId = Guid.NewGuid();
-        var usage = new AiRouteDiagnostics { InputTokens = 100, OutputTokens = 20 };
+        var usage = new AiRouteDiagnostics
+        {
+            InputTokens = 100,
+            OutputTokens = 20,
+            NativeCompletionMilliseconds = 118_392,
+            ProcessExitMilliseconds = 120_200,
+            PipesDrainedMilliseconds = 120_210,
+            CompletionGraceMilliseconds = 3_392,
+            ProcessCleanupMilliseconds = 10,
+            ResponseValidationMilliseconds = 5,
+            RequestCleanupMilliseconds = 3,
+        };
         store.Record(RouteRecord() with
         {
             RequestId = runId,
@@ -52,6 +63,13 @@ public sealed class AiDiagnosticsTests
         Assert.AreEqual(workerId, worker.AgentId);
         Assert.AreEqual(attemptId, worker.AttemptId);
         Assert.AreEqual("analysis-worker", worker.Role);
+        Assert.AreEqual(usage.NativeCompletionMilliseconds, worker.Diagnostics!.NativeCompletionMilliseconds);
+        Assert.AreEqual(usage.ProcessExitMilliseconds, worker.Diagnostics.ProcessExitMilliseconds);
+        Assert.AreEqual(usage.PipesDrainedMilliseconds, worker.Diagnostics.PipesDrainedMilliseconds);
+        Assert.AreEqual(usage.CompletionGraceMilliseconds, worker.Diagnostics.CompletionGraceMilliseconds);
+        Assert.AreEqual(usage.ProcessCleanupMilliseconds, worker.Diagnostics.ProcessCleanupMilliseconds);
+        Assert.AreEqual(usage.ResponseValidationMilliseconds, worker.Diagnostics.ResponseValidationMilliseconds);
+        Assert.AreEqual(usage.RequestCleanupMilliseconds, worker.Diagnostics.RequestCleanupMilliseconds);
     }
 
     [TestMethod]
@@ -525,6 +543,13 @@ public sealed class AiDiagnosticsTests
                 NativeRetryCount = -4,
                 NativeRetryLimit = -1,
                 ContextWindowTokens = -8,
+                NativeCompletionMilliseconds = -1,
+                ProcessExitMilliseconds = -2,
+                PipesDrainedMilliseconds = -3,
+                CompletionGraceMilliseconds = long.MaxValue,
+                ProcessCleanupMilliseconds = -4,
+                ResponseValidationMilliseconds = -5,
+                RequestCleanupMilliseconds = -6,
             },
         });
         AiDiagnosticRecord safe = store.GetSnapshot().RecentRecords.Single();
@@ -535,6 +560,13 @@ public sealed class AiDiagnosticsTests
         Assert.IsNull(safe.Diagnostics.InputTokens);
         Assert.IsNull(safe.Diagnostics.NativeRetryLimit);
         Assert.AreEqual(0, safe.Diagnostics.NativeRetryCount);
+        Assert.IsNull(safe.Diagnostics.NativeCompletionMilliseconds);
+        Assert.IsNull(safe.Diagnostics.ProcessExitMilliseconds);
+        Assert.IsNull(safe.Diagnostics.PipesDrainedMilliseconds);
+        Assert.AreEqual(5_000L, safe.Diagnostics.CompletionGraceMilliseconds);
+        Assert.IsNull(safe.Diagnostics.ProcessCleanupMilliseconds);
+        Assert.IsNull(safe.Diagnostics.ResponseValidationMilliseconds);
+        Assert.IsNull(safe.Diagnostics.RequestCleanupMilliseconds);
         Assert.AreEqual(0L, store.GetSnapshot().KnownUsageRoutes);
         Assert.AreEqual(0L, store.GetSnapshot().ReportedInputRoutes);
         Assert.AreEqual(0L, store.GetSnapshot().ReportedOutputRoutes);

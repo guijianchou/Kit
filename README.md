@@ -336,6 +336,8 @@ Windows ignores directory-name casing, so the AI Hub plugin and shared AI servic
 
 AI diagnostic history is limited to 256 records and 256 KiB. It contains request outcomes and safe metadata, without prompts, model output, API keys or endpoint URLs. Turning logging off stops new disk records while current-process statistics remain available.
 
+Run `tools/diagnostics/Get-KitDiagnostics.ps1` while Kit is running to summarize startup, first/repeat navigation, loading stages and exceptions. It reads shared snapshots and reports individual unreadable files; `-Zip` archives those same product-log snapshots, excluding AI request directories. Rendering callbacks measure the start of rendering, not display presentation. First-chance counts are sampled observations, not crash counts.
+
 If configuration writes are denied, check the Windows integrity labels of the build output first. Logs stay at their configured module path; a failed write no longer redirects them to LocalLow, Temp or the executable directory. Existing LocalLow logs from older versions remain available to diagnostics. Resetting settings does not repair output permissions. See the [AI service notes](doc/ai-service-review.md) for the known case and remediation.
 
 ## 6. Development and Extension

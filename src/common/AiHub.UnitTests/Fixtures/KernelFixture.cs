@@ -418,6 +418,29 @@ internal sealed class KernelFixture : IDisposable
                     Thread.Sleep(Timeout.Infinite);
                     return 0;
                 }
+                if (model == "fixture-completion-repeat" || model == "fixture-completion-hang")
+                {
+                    SpawnChild(Directory.GetParent(captureRoot).FullName);
+                }
+                if (model == "fixture-failed-completion-wait")
+                {
+                    if (codex) Emit(new { type = "turn.failed", error = new { message = "HTTP 503 synthetic failure" } });
+                    else
+                    {
+                        var failed = new { role = "assistant", stopReason = "error", errorMessage = "HTTP 503 synthetic failure" };
+                        Emit(new { type = "message_end", message = failed });
+                        Emit(new { type = "agent_end", messages = new[] { failed } });
+                    }
+                    Thread.Sleep(Timeout.Infinite);
+                    return 0;
+                }
+                if (model == "fixture-empty-completion-wait")
+                {
+                    if (codex) Emit(new { type = "turn.completed" });
+                    else Emit(new { type = "agent_end", messages = new object[0] });
+                    Thread.Sleep(Timeout.Infinite);
+                    return 0;
+                }
                 if (model == "fixture-timeout" || (model == "fixture-mixed-timeout" && input.Contains("item-000016")))
                 {
                     Thread.Sleep(Timeout.Infinite);
@@ -514,8 +537,20 @@ internal sealed class KernelFixture : IDisposable
                         content = new[] { new { type = "text", text = payload } },
                         usage = model == "fixture-native-usage" ? new { input = 750, output = 100, cacheRead = 250, cacheWrite = 50 } : null
                     };
-                    Emit(new { type = "message_end", message = completedMessage });
-                    Emit(new { type = "agent_end", messages = model == "fixture-native-usage" ? new object[] { completedMessage } : new object[0] });
+                    if (model != "fixture-completion-large") Emit(new { type = "message_end", message = completedMessage });
+                    Emit(new { type = "agent_end", messages = model == "fixture-native-usage" || model == "fixture-completion-large"
+                        ? new object[] { completedMessage } : new object[0] });
+                }
+                if (model == "fixture-completion-delay" || model == "fixture-completion-large") Thread.Sleep(3500);
+                if (model == "fixture-completion-hang") Thread.Sleep(Timeout.Infinite);
+                if (model == "fixture-completion-repeat")
+                {
+                    while (true)
+                    {
+                        Thread.Sleep(200);
+                        if (codex) Emit(new { type = "turn.completed" });
+                        else Emit(new { type = "agent_end", messages = new object[0] });
+                    }
                 }
                 return 0;
             }

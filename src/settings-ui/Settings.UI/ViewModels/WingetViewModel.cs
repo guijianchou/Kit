@@ -337,7 +337,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
         !connected ? L(string.IsNullOrWhiteSpace(connectionError) ? "Connecting" : "Unavailable") :
         IsAwaitingDetection ? L("Phase_Detecting") :
         status.Availability is not { IsAvailable: true } ? L("Unavailable") :
-        IsBusy ? L("Working") : L("Ready");
+        L("Ready");
 
     private bool IsAwaitingDetection => status.Availability is null &&
         (status.LastResult is null || (status.IsBusy && status.OperationKind is "detect" or "check"));

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -16,6 +17,7 @@ using Microsoft.UI.Xaml.Media;
 
 internal static partial class AiHubUxSmoke
 {
+    private static readonly bool LoadingBaseline = Environment.GetEnvironmentVariable("KIT_LOADING_BASELINE") == "1";
     private static async Task CheckFirstOpenAndTabs()
     {
         using var heartbeat = new LoadingHeartbeat();
@@ -37,6 +39,15 @@ internal static partial class AiHubUxSmoke
         Require(NavigationService.Navigate(typeof(AIHubPage)), "Could not open AI Hub.");
         var page = (AIHubPage)NavigationService.Frame.Content;
         var vm = page.ViewModel;
+        // Observe readiness independently: waiting for optional tab warmup must
+        // not be counted as history restoration latency in either binary.
+        Task<long> historyReady = ObserveHistoryReady();
+        async Task<long> ObserveHistoryReady()
+        {
+            await WaitUntil(() => vm.AllIssues.Count == 120 && vm.OverviewFindings.Count == 120);
+            heartbeat.Mark("history ready");
+            return watch.ElapsedMilliseconds;
+        }
         heartbeat.Observe(page);
         heartbeat.Mark("Navigate returned");
         long navigationMilliseconds = watch.ElapsedMilliseconds;
@@ -49,18 +60,42 @@ internal static partial class AiHubUxSmoke
         await WaitUntil(() => page.IsLoaded);
         await WaitUntil(() => Tab(page, 0) is { IsLoaded: true });
         long firstTabMilliseconds = watch.ElapsedMilliseconds;
+        if (!LoadingBaseline)
+        {
+            Require(Tab(page, 1) == null, "The unvisited analysis tab must not be created with the first selected tab.");
+            await NextRendering();
+            Require(Tab(page, 1) == null, "The first selected-tab frame must not immediately create the unused tab.");
+            Require(Field<object>(page, "AuditHistoryContent") == null, "The unopened history flyout must not construct its calendar.");
+        }
+        long historyReadyMilliseconds = await historyReady;
         await WaitUntil(() => Tab(page, 1) != null);
+        long warmupMilliseconds = watch.ElapsedMilliseconds;
         Require(Tab(page, 2) == null, "Warmup must retain only analysis tabs; an unvisited editor must stay unloaded.");
         foreach (string name in new[] { "AuditFindingsCard", "AuditReportContent", "OptimizationHistoryContent", "InventoryPanel" })
         {
             Require(Field<object>(page, name) == null, "First open must leave unused/collapsed content unloaded: " + name);
         }
 
-        await WaitUntil(() => vm.AllIssues.Count == 120 && vm.OverviewFindings.Count == 120);
+        if (!LoadingBaseline)
+        {
+            int changes = 0;
+            NotifyCollectionChangedEventHandler changed = (_, _) => changes++;
+            vm.OverviewFindings.CollectionChanged += changed;
+            try
+            {
+                vm.SetSeverityFilter("High");
+                Require(changes == 1 && vm.OverviewFindings.Count == 120, "Filtering a large restored result must publish one batch without dropping findings.");
+                changes = 0;
+                vm.SetSeverityFilter("All");
+                Require(changes == 1 && vm.OverviewFindings.Count == 120, "Restoring all findings must publish one batch.");
+            }
+            finally { vm.OverviewFindings.CollectionChanged -= changed; }
+        }
         Require(vm.AllIssues.All(issue => issue.IsHigh && issue.Title.StartsWith("First-open synthetic finding", StringComparison.Ordinal)),
             "Large-history restoration must preserve every finding and the observed error risk floor.");
-        Log($"AIHub first-open: history={new FileInfo(historyPath).Length} bytes, navigate={navigationMilliseconds} ms, first tab={firstTabMilliseconds} ms, history ready={watch.ElapsedMilliseconds} ms; no cleanup enumeration or eager editor/details PASS");
+        Log($"AIHub first-open: history={new FileInfo(historyPath).Length} bytes, navigate={navigationMilliseconds} ms, first tab={firstTabMilliseconds} ms, history ready={historyReadyMilliseconds} ms, unused tab warm={warmupMilliseconds} ms; no cleanup enumeration or eager editor/details PASS");
         heartbeat.Report("first open and large history");
+        if (!LoadingBaseline) await CheckDeferredHistoryFlyout(page);
 
         var audit = Tab(page, 0);
         var optimization = Tab(page, 1);
@@ -73,6 +108,18 @@ internal static partial class AiHubUxSmoke
         Require(ReferenceEquals(findings, Field<FrameworkElement>(page, "AuditFindingsCard")),
             "Leaving findings must retain its controls and filters.");
         sections.SelectedIndex = 1;
+        if (!LoadingBaseline)
+        {
+            Require(Field<object>(page, "OptimizationDirectorySummaryContent") == null, "Collapsed directory summaries must stay unloaded.");
+            vm.UserDirectorySummaries.Add("Synthetic directory summary");
+            var directories = (Expander)page.FindName("OptimizationDirectoriesExpander");
+            directories.IsExpanded = true;
+            var content = Field<FrameworkElement>(page, "OptimizationDirectorySummaryContent");
+            Require(content != null, "Expanding directory summaries must create their current contents.");
+            directories.IsExpanded = false;
+            Require(ReferenceEquals(content, Field<FrameworkElement>(page, "OptimizationDirectorySummaryContent")), "Directory summaries must survive collapse.");
+            vm.UserDirectorySummaries.Clear();
+        }
         foreach ((string expanderName, string contentName) in new[]
         {
             ("OptimizationHistoryExpander", "OptimizationHistoryContent"),
@@ -162,11 +209,47 @@ internal static partial class AiHubUxSmoke
     private static FrameworkElement Tab(AIHubPage page, int index) =>
         Field<FrameworkElement>(page, index == 0 ? "AuditPanel" : index == 1 ? "OptimizationPanel" : "TaskPolicyPanel");
 
+    private static async Task CheckDeferredHistoryFlyout(AIHubPage page)
+    {
+        var button = (DropDownButton)page.FindName("AuditHistoryDropDown");
+        var flyout = (Flyout)button.Flyout;
+        var selectedDate = page.ViewModel.SelectedAuditDate;
+        long generation = Field<long>(page.ViewModel, "_auditHistoryGeneration");
+        Require(Field<object>(page, "AuditHistoryContent") == null, "The history popup must start without a calendar subtree.");
+        try
+        {
+            // Open the native popup, exercising Flyout.Opening and XAML namescope
+            // realization. The module stays disabled; no history action is invoked.
+            flyout.ShowAt(button);
+            await WaitUntil(() => flyout.Content is FrameworkElement { IsLoaded: true });
+            var content = (StackPanel)flyout.Content;
+            var calendar = content.Children.OfType<CalendarDatePicker>().Single();
+            Require(ReferenceEquals(content, Field<FrameworkElement>(page, "AuditHistoryContent")) && calendar.IsLoaded,
+                "Opening history must attach the deferred calendar to the real popup.");
+            Require(calendar.Date?.Date == selectedDate?.Date && calendar.MaxDate.Date == page.ViewModel.LatestSelectableAuditDate.Date,
+                "The deferred calendar must show the selected history date and its current upper bound.");
+            Require(page.ViewModel.SelectedAuditDate == selectedDate && Field<long>(page.ViewModel, "_auditHistoryGeneration") == generation,
+                "Opening history must not change the selected date or initiate another history read.");
+            flyout.Hide();
+            await WaitUntil(() => !content.IsLoaded);
+            flyout.ShowAt(button);
+            await WaitUntil(() => content.IsLoaded);
+            Require(ReferenceEquals(content, flyout.Content) && ReferenceEquals(calendar, content.Children.OfType<CalendarDatePicker>().Single())
+                && calendar.Date?.Date == selectedDate?.Date,
+                "Closing and reopening history must retain its calendar and selected date.");
+            Log("AIHub history flyout: native open realizes calendar, date unchanged, close/reopen retains controls PASS");
+        }
+        finally { flyout.Hide(); }
+        await WaitUntil(() => flyout.Content is FrameworkElement { IsLoaded: false });
+    }
+
     private sealed class LoadingHeartbeat : IDisposable
     {
         private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
         private readonly Stopwatch _elapsed = Stopwatch.StartNew();
         private readonly List<string> _observations = new();
+        private readonly List<FrameworkElement> _shellElements = new();
+        private bool _firstRenderObserved;
         private AIHubPage _page;
         private string _state;
         private string _lastPhase = "before navigation";
@@ -191,6 +274,7 @@ internal static partial class AiHubUxSmoke
                 _page.LayoutUpdated -= OnLayoutUpdated;
                 CompositionTarget.Rendering -= OnRendering;
             }
+            foreach (var element in _shellElements) element.Loaded -= OnShellElementLoaded;
         }
 
         internal void Observe(AIHubPage page)
@@ -199,6 +283,21 @@ internal static partial class AiHubUxSmoke
             page.Loaded += OnLoaded;
             page.LayoutUpdated += OnLayoutUpdated;
             CompositionTarget.Rendering += OnRendering;
+            foreach (string name in new[] { "AiHubPageHeader", "AiHubEnableSettingsCard", "AiHubMasterCardSurface", "AiHubSections", "AiHubContentScroll" })
+            {
+                var element = (FrameworkElement)page.FindName(name);
+                _shellElements.Add(element);
+                element.Loaded += OnShellElementLoaded;
+            }
+            page.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => Mark("normal dispatcher after Navigate"));
+            page.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => Mark("low dispatcher after Navigate"));
+        }
+
+        private void OnShellElementLoaded(object sender, RoutedEventArgs args)
+        {
+            var element = (FrameworkElement)sender;
+            element.Loaded -= OnShellElementLoaded;
+            Mark("shell Loaded " + element.Name);
         }
 
         internal void Mark(string phase)
@@ -220,7 +319,15 @@ internal static partial class AiHubUxSmoke
 
         private void OnLayoutUpdated(object sender, object args) => ObserveState("LayoutUpdated");
 
-        private void OnRendering(object sender, object args) => ObserveState("Rendering");
+        private void OnRendering(object sender, object args)
+        {
+            if (!_firstRenderObserved)
+            {
+                _firstRenderObserved = true;
+                Mark("first Rendering callback");
+            }
+            ObserveState("Rendering");
+        }
 
         private void ObserveState(string phase)
         {

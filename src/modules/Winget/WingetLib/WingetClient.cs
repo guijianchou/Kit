@@ -32,11 +32,15 @@ public sealed class WingetClient : IWingetClient
     public Task<IReadOnlyList<WingetPackageUpdate>> CheckUpdatesAsync(CancellationToken cancellationToken = default) => Run<IReadOnlyList<WingetPackageUpdate>>(
         () =>
         {
+            var elapsed = Stopwatch.StartNew();
             var manager = WinGetComFactory.CreateManager();
             EnsureNoActiveInstallation(manager, cancellationToken);
+            LogDiagnostic($"kind=check; stage=activate; elapsedMs={elapsed.ElapsedMilliseconds}");
             var catalog = ConnectInstalledCatalog(manager, cancellationToken);
+            LogDiagnostic($"kind=check; stage=catalog-connected; elapsedMs={elapsed.ElapsedMilliseconds}");
             var result = catalog.FindPackages(WinGetComFactory.CreateFindOptions());
             EnsureFindSucceeded(result);
+            LogDiagnostic($"kind=check; stage=inventory-read; elapsedMs={elapsed.ElapsedMilliseconds}; matches={result.Matches.Count}");
             var updates = new List<WingetPackageUpdate>();
             for (var index = 0; index < result.Matches.Count; index++)
             {
@@ -52,6 +56,7 @@ public sealed class WingetClient : IWingetClient
             }
 
             EnsureNoActiveInstallation(manager, cancellationToken);
+            LogDiagnostic($"kind=check; stage=inventory-complete; elapsedMs={elapsed.ElapsedMilliseconds}; updates={updates.Count}");
             return updates.OrderBy(package => package.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(package => package.Id, StringComparer.OrdinalIgnoreCase).ToArray();
         },
         cancellationToken);
@@ -388,14 +393,16 @@ public sealed class WingetClient : IWingetClient
             }
         });
 
-    private static WingetAvailability Detect(CancellationToken cancellationToken)
+    private WingetAvailability Detect(CancellationToken cancellationToken)
     {
+        var elapsed = Stopwatch.StartNew();
         var executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             _ = WinGetComFactory.CreateManager().GetPackageCatalogs();
             _ = WinGetComFactory.CreateDownloadOptions();
+            LogDiagnostic($"kind=detect; stage=com-ready; elapsedMs={elapsed.ElapsedMilliseconds}");
             string? version = null;
             if (File.Exists(executable))
             {
@@ -433,10 +440,12 @@ public sealed class WingetClient : IWingetClient
                         }
 
                         cancellationToken.ThrowIfCancellationRequested();
+                        LogDiagnostic($"kind=detect; stage=version-timeout; elapsedMs={elapsed.ElapsedMilliseconds}");
                     }
                 }
             }
 
+            LogDiagnostic($"kind=detect; stage=version-complete; elapsedMs={elapsed.ElapsedMilliseconds}; versionKnown={!string.IsNullOrEmpty(version)}");
             return new WingetAvailability(true, version, File.Exists(executable) ? executable : null, null);
         }
         catch (Exception exception) when (exception is COMException or InvalidOperationException or InvalidCastException or TypeInitializationException or DllNotFoundException or BadImageFormatException or FileNotFoundException or TypeLoadException or System.ComponentModel.Win32Exception)

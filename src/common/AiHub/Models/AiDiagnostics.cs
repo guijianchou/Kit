@@ -18,6 +18,15 @@ public sealed record AiRouteDiagnostics
     public long? OutputTokens { get; init; }
     public int ContextWindowTokens { get; init; }
     public long ElapsedMilliseconds { get; init; }
+    /// <summary>Milestones since route entry, absent when the event was not observed.</summary>
+    public long? NativeCompletionMilliseconds { get; init; }
+    public long? ProcessExitMilliseconds { get; init; }
+    public long? PipesDrainedMilliseconds { get; init; }
+    /// <summary>Additional route budget granted once after successful native completion.</summary>
+    public long CompletionGraceMilliseconds { get; init; }
+    public long? ProcessCleanupMilliseconds { get; init; }
+    public long? ResponseValidationMilliseconds { get; init; }
+    public long? RequestCleanupMilliseconds { get; init; }
     public int? ExitCode { get; init; }
     public string ProcessFailure { get; init; } = string.Empty;
     public string CancellationSource { get; init; } = string.Empty;

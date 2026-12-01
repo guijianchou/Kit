@@ -22,7 +22,10 @@ internal enum KernelProcessFailure
     CleanupFailed,
 }
 
-internal sealed record KernelProcessResult(int ExitCode, string StandardOutput, string StandardError, KernelProcessFailure Failure);
+internal sealed record KernelProcessTimings(long? ProcessExitMilliseconds, long? PipesDrainedMilliseconds, long CleanupMilliseconds);
+
+internal sealed record KernelProcessResult(int ExitCode, string StandardOutput, string StandardError, KernelProcessFailure Failure,
+    KernelProcessTimings? Timings = null);
 
 internal static class KernelProcessRunner
 {
@@ -34,12 +37,14 @@ internal static class KernelProcessRunner
         int maximumOutputCharacters = 8 * 1024 * 1024,
         int maximumErrorCharacters = 64 * 1024,
         Action<string>? standardOutputLine = null,
-        Action<string>? standardErrorLine = null)
+        Action<string>? standardErrorLine = null,
+        int maximumOutputLineCharacters = 16_384)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumOutputCharacters);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumErrorCharacters);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumOutputLineCharacters);
         if (cancellationToken.IsCancellationRequested)
         {
             return new(-1, string.Empty, string.Empty, KernelProcessFailure.Cancelled);
@@ -54,6 +59,7 @@ internal static class KernelProcessRunner
         startInfo.StandardOutputEncoding = new UTF8Encoding(false);
         startInfo.StandardErrorEncoding = new UTF8Encoding(false);
 
+        var elapsed = Stopwatch.StartNew();
         using var timeoutSource = new CancellationTokenSource(timeout);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
         using var process = new Process { StartInfo = startInfo };
@@ -72,6 +78,9 @@ internal static class KernelProcessRunner
         Task<string> errorTask = Task.FromResult(string.Empty);
         Task inputTask = Task.CompletedTask;
         Task exitTask = Task.CompletedTask;
+        long? processExitMilliseconds = null;
+        long? pipesDrainedMilliseconds = null;
+        long cleanupMilliseconds = 0;
         CancellationTokenRegistration cancellationRegistration = default;
         try
         {
@@ -89,16 +98,22 @@ internal static class KernelProcessRunner
             {
                 // Closing the host closes its job handle and terminates every assigned child.
                 cancellationRegistration = lifetime.Token.Register(() => StopProcess(process, job));
-                outputTask = ReadBoundedAsync(process.StandardOutput, maximumOutputCharacters, lifetime.Token, standardOutputLine);
+                outputTask = ReadBoundedAsync(process.StandardOutput, maximumOutputCharacters, lifetime.Token, standardOutputLine,
+                    maximumOutputLineCharacters);
                 errorTask = ReadBoundedAsync(process.StandardError, maximumErrorCharacters, lifetime.Token, standardErrorLine);
                 inputTask = WriteInputAsync(process.StandardInput, input, lifetime.Token);
-                exitTask = process.WaitForExitAsync(lifetime.Token);
+                exitTask = WaitForExitAsync();
                 var pending = new List<Task> { outputTask, errorTask, inputTask, exitTask };
                 while (pending.Count > 0)
                 {
                     Task completed = await Task.WhenAny(pending).ConfigureAwait(false);
                     await completed.ConfigureAwait(false);
                     pending.Remove(completed);
+                    if (pipesDrainedMilliseconds is null && outputTask.IsCompletedSuccessfully && errorTask.IsCompletedSuccessfully)
+                    {
+                        pipesDrainedMilliseconds = elapsed.ElapsedMilliseconds;
+                    }
+
                     if (completed == exitTask)
                     {
                         // A detached descendant must not keep the redirected pipes open.
@@ -131,6 +146,7 @@ internal static class KernelProcessRunner
         }
         finally
         {
+            long cleanupStarted = elapsed.ElapsedMilliseconds;
             if (started)
             {
                 StopProcess(process, job);
@@ -186,6 +202,7 @@ internal static class KernelProcessRunner
             }
 
             await cancellationRegistration.DisposeAsync().ConfigureAwait(false);
+            cleanupMilliseconds = elapsed.ElapsedMilliseconds - cleanupStarted;
         }
 
         if (failure == KernelProcessFailure.None && cancellationToken.IsCancellationRequested)
@@ -193,13 +210,20 @@ internal static class KernelProcessRunner
             failure = KernelProcessFailure.Cancelled;
         }
 
+        var timings = new KernelProcessTimings(processExitMilliseconds, pipesDrainedMilliseconds, cleanupMilliseconds);
         return failure == KernelProcessFailure.None
-            ? new(exitCode, await outputTask.ConfigureAwait(false), await errorTask.ConfigureAwait(false), failure)
-            : new(exitCode, string.Empty, string.Empty, failure);
+            ? new(exitCode, await outputTask.ConfigureAwait(false), await errorTask.ConfigureAwait(false), failure, timings)
+            : new(exitCode, string.Empty, string.Empty, failure, timings);
+
+        async Task WaitForExitAsync()
+        {
+            await process.WaitForExitAsync(lifetime.Token).ConfigureAwait(false);
+            processExitMilliseconds = elapsed.ElapsedMilliseconds;
+        }
     }
 
     internal static async Task<string> ReadBoundedAsync(StreamReader reader, int maximumCharacters, CancellationToken cancellationToken,
-        Action<string>? lineReceived = null)
+        Action<string>? lineReceived = null, int maximumLineCharacters = 16_384)
     {
         var text = new StringBuilder(Math.Min(maximumCharacters, 4096));
         var buffer = new char[4096];
@@ -229,7 +253,7 @@ internal static class KernelProcessRunner
                         line.Clear();
                         discardLine = false;
                     }
-                    else if (!discardLine && line.Length < 16_384)
+                    else if (!discardLine && line.Length < maximumLineCharacters)
                     {
                         line.Append(character);
                     }

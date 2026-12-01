@@ -1168,6 +1168,18 @@ internal static class WingetPageSmoke
                 Require(vm.ReadinessTone == "Success" && ReferenceEquals(readinessBadge.Style, page.BadgeStyle("Success")) && readinessGlyph.Glyph == vm.ReadinessGlyph,
                     "Available WinGet must bind its success badge and glyph in " + theme + ".");
 
+                foreach (var operation in new[] { (Kind: "check", Phase: "Checking"), (Kind: "search", Phase: "Searching"), (Kind: "download", Phase: "Downloading"), (Kind: "upgrade", Phase: "Installing") })
+                {
+                    Apply(vm, Snapshot() with { IsBusy = true, OperationKind = operation.Kind, Phase = operation.Phase });
+                    await Settle();
+                    Require(vm.StatusText == WingetViewModel.L("Ready") && vm.ReadinessTone == "Success" &&
+                        ReferenceEquals(readinessBadge.Style, page.BadgeStyle("Success")) && readinessGlyph.Glyph == vm.ReadinessGlyph,
+                        "Package work must not change the service readiness badge: " + operation.Kind);
+                    Require(vm.IsBusy && !vm.CanCheck && vm.CanCancelOperation && vm.ShowOperationCard &&
+                        vm.OperationText == WingetViewModel.L("Phase_" + operation.Phase) && vm.OperationTone == "Accent",
+                        "Readiness must preserve operation progress, duplicate-action gating and cancellation: " + operation.Kind);
+                }
+
                 Apply(vm, Snapshot() with { Availability = new WingetAvailability(false, null, null, "Fixture missing App Installer") });
                 await Settle();
                 Require(vm.ReadinessTone == "Warning" && ReferenceEquals(readinessBadge.Style, page.BadgeStyle("Warning")),

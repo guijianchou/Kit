@@ -17,7 +17,7 @@ namespace ViewModelTests
     [TestClass]
     public class AiHubSettingsTests
     {
-        private static readonly string[] DeferredPageParts = ["AuditPanel", "OptimizationPanel", "TaskPolicyPanel", "AiHubFindingDetails", "AiTaskPolicyPreviewHost", "AuditFindingsCard", "AuditReportContent", "OptimizationHistoryContent", "InventoryPanel"];
+        private static readonly string[] DeferredPageParts = ["AuditPanel", "OptimizationPanel", "TaskPolicyPanel", "AiHubFindingDetails", "AiTaskPolicyPreviewHost", "AuditFindingsCard", "AuditReportContent", "OptimizationHistoryContent", "InventoryPanel", "AuditHistoryContent", "OptimizationDirectorySummaryContent"];
 
         [TestMethod]
         public async Task AiHubViewModel_TabNavigationAndCommands_InitializedCorrectly()

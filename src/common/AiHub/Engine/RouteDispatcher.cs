@@ -174,7 +174,8 @@ public sealed class RouteDispatcher
         }
 
         string normalized = AiKernelCatalog.Normalize(kernel);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        var elapsed = Stopwatch.StartNew();
+        using var deadline = new RouteExecutionDeadline(TimeSpan.FromSeconds(timeoutSeconds), elapsed);
         using var policyViolation = new CancellationTokenSource();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token, policyViolation.Token);
         string? requestDirectory = null;
@@ -182,8 +183,12 @@ public sealed class RouteDispatcher
         IDisposable? executionLease = null;
         KernelExecutionResult result = Failure(AiErrorCode.ExecutionFailed);
         bool routeDeadlineExpiredBeforeCleanup = false;
-        var elapsed = Stopwatch.StartNew();
         KernelProcessFailure processFailure = KernelProcessFailure.None;
+        KernelProcessTimings? processTimings = null;
+        long processStartedMilliseconds = 0;
+        long? responseValidationMilliseconds = null;
+        long? validationStartedMilliseconds = null;
+        long requestCleanupMilliseconds = 0;
         int? exitCode = null;
         int nativeEvents = 0;
         int suppressedEvents = 0;
@@ -192,6 +197,7 @@ public sealed class RouteDispatcher
         string observedModel = string.Empty;
         string observedThreadId = string.Empty;
         var telemetry = new NativeTelemetry();
+        var liveResponse = new KernelResponse();
         using var heartbeat = reportDiagnostic is null ? null : new Timer(
             _ => Report($"AI route waiting: request={Path.GetFileName(requestDirectory) ?? "pending"}, elapsedMs={elapsed.ElapsedMilliseconds}"),
             null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
@@ -223,13 +229,17 @@ public sealed class RouteDispatcher
                     $"route={(target.Name is "Main" or "Fallback" ? target.Name : "Custom")}, " +
                     $"contextWindowTokens={target.ContextWindowTokens}");
 
+                processStartedMilliseconds = elapsed.ElapsedMilliseconds;
                 KernelProcessResult process = await KernelProcessRunner.RunAsync(startInfo,
                     normalized == AiKernelCatalog.Codex ? prompt : null,
-                    TimeSpan.FromSeconds(timeoutSeconds), lifetime.Token,
+                    TimeSpan.FromSeconds(timeoutSeconds) + RouteExecutionDeadline.CompletionGrace, lifetime.Token,
                     standardOutputLine: line => ReportNativeLine(line, false),
-                    standardErrorLine: line => ReportNativeLine(line, true)).ConfigureAwait(false);
+                    standardErrorLine: line => ReportNativeLine(line, true),
+                    maximumOutputLineCharacters: MaximumOutputCharacters).ConfigureAwait(false);
                 processFailure = process.Failure;
+                processTimings = process.Timings;
                 exitCode = process.ExitCode;
+                validationStartedMilliseconds = elapsed.ElapsedMilliseconds;
                 // Full captured lines also cover native events larger than the live diagnostic line limit.
                 telemetry.ObserveOutput(normalized, process.StandardOutput, process.StandardError);
                 if (policyViolation.IsCancellationRequested && process.Failure != KernelProcessFailure.CleanupFailed)
@@ -306,9 +316,15 @@ public sealed class RouteDispatcher
         }
         finally
         {
+            if (validationStartedMilliseconds.HasValue)
+            {
+                responseValidationMilliseconds = elapsed.ElapsedMilliseconds - validationStartedMilliseconds.Value;
+            }
+
             // A response confirmed inside its budget remains valid while mandatory
             // cleanup finishes. A caller cancellation still takes precedence below.
             routeDeadlineExpiredBeforeCleanup = deadline.IsCancellationRequested;
+            long cleanupStartedMilliseconds = elapsed.ElapsedMilliseconds;
             requestLease?.Dispose();
             if (requestDirectory is not null)
             {
@@ -329,6 +345,7 @@ public sealed class RouteDispatcher
             }
 
             executionLease?.Dispose();
+            requestCleanupMilliseconds = elapsed.ElapsedMilliseconds - cleanupStartedMilliseconds;
             if (heartbeat is not null)
             {
                 await heartbeat.DisposeAsync().ConfigureAwait(false);
@@ -356,6 +373,13 @@ public sealed class RouteDispatcher
             CachedInputTokens = telemetry.CachedInputTokens,
             CacheWriteTokens = telemetry.CacheWriteTokens,
             ElapsedMilliseconds = elapsed.ElapsedMilliseconds,
+            NativeCompletionMilliseconds = deadline.CompletionElapsedMilliseconds,
+            CompletionGraceMilliseconds = deadline.ExtensionMilliseconds,
+            ProcessExitMilliseconds = processTimings?.ProcessExitMilliseconds is { } exited ? processStartedMilliseconds + exited : null,
+            PipesDrainedMilliseconds = processTimings?.PipesDrainedMilliseconds is { } drained ? processStartedMilliseconds + drained : null,
+            ProcessCleanupMilliseconds = processTimings?.CleanupMilliseconds,
+            ResponseValidationMilliseconds = responseValidationMilliseconds,
+            RequestCleanupMilliseconds = requestCleanupMilliseconds,
             ExitCode = exitCode ?? failureDiagnostics?.ExitCode,
             ProcessFailure = processFailure != KernelProcessFailure.None ? processFailure.ToString()
                 : string.IsNullOrEmpty(failureDiagnostics?.ProcessFailure) ? KernelProcessFailure.None.ToString() : failureDiagnostics.ProcessFailure,
@@ -380,7 +404,14 @@ public sealed class RouteDispatcher
             $"nativeRetryLimit={diagnostics.NativeRetryLimit?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
             $"inputTokens={diagnostics.InputTokens?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
             $"cachedInputTokens={diagnostics.CachedInputTokens?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
-            $"outputTokens={diagnostics.OutputTokens?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}");
+            $"outputTokens={diagnostics.OutputTokens?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
+            $"nativeCompletedMs={diagnostics.NativeCompletionMilliseconds?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
+            $"completionGraceMs={diagnostics.CompletionGraceMilliseconds}, " +
+            $"processExitedMs={diagnostics.ProcessExitMilliseconds?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
+            $"pipesDrainedMs={diagnostics.PipesDrainedMilliseconds?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
+            $"processCleanupMs={diagnostics.ProcessCleanupMilliseconds?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
+            $"responseValidationMs={diagnostics.ResponseValidationMilliseconds?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, " +
+            $"requestCleanupMs={diagnostics.RequestCleanupMilliseconds}");
         return result;
 
         void Report(string message)
@@ -397,6 +428,26 @@ public sealed class RouteDispatcher
 
         void ReportNativeLine(string line, bool standardError)
         {
+            if (!standardError && !string.IsNullOrWhiteSpace(line))
+            {
+                try
+                {
+                    using JsonDocument document = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 64 });
+                    ReadNativeEvent(normalized, document.RootElement, liveResponse);
+                    string type = document.RootElement.ValueKind == JsonValueKind.Object ? GetString(document.RootElement, "type") : string.Empty;
+                    bool completed = normalized == AiKernelCatalog.Codex ? type == "turn.completed"
+                        : type == "agent_end" && document.RootElement.TryGetProperty("messages", out JsonElement messages) && messages.ValueKind == JsonValueKind.Array;
+                    if (completed && liveResponse.Completed && liveResponse.Failure is null && !string.IsNullOrWhiteSpace(liveResponse.Text))
+                    {
+                        deadline.ObserveSuccessfulCompletion();
+                    }
+                }
+                catch (JsonException)
+                {
+                    liveResponse.Failure = Failure(AiErrorCode.InvalidPayload);
+                }
+            }
+
             telemetry.Observe(normalized, line, standardError);
             string? diagnostic = DescribeNativeLine(normalized, line, standardError);
             if (diagnostic is null)
@@ -762,90 +813,7 @@ public sealed class RouteDispatcher
             }
 
             using JsonDocument document = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 64 });
-            JsonElement root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                response.Failure = Failure(AiErrorCode.InvalidPayload);
-                continue;
-            }
-
-            string type = GetString(root, "type");
-            if (type is "error" or "turn.failed")
-            {
-                JsonElement error = root.TryGetProperty("error", out JsonElement nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
-                KernelExecutionResult failure = ClassifyEndpointFailure(GetString(error, "message"), error);
-                if (type == "turn.failed")
-                {
-                    response.Completed = false;
-                    response.Text = string.Empty;
-                }
-
-                response.TransientFailure = failure;
-            }
-
-            if (kernel == AiKernelCatalog.Codex)
-            {
-                if (type == "thread.started")
-                {
-                    string threadId = GetString(root, "thread_id");
-                    if (!string.IsNullOrWhiteSpace(threadId))
-                    {
-                        response.ThreadId = threadId;
-                    }
-
-                    string startedModel = GetString(root, "model");
-                    if (!string.IsNullOrWhiteSpace(startedModel))
-                    {
-                        response.Model = startedModel;
-                    }
-                }
-                else if (type == "turn.started")
-                {
-                    string turnModel = GetString(root, "model");
-                    if (!string.IsNullOrWhiteSpace(turnModel))
-                    {
-                        response.Model = turnModel;
-                    }
-                }
-
-                if ((type is "item.started" or "item.completed") && root.TryGetProperty("item", out JsonElement item) && item.ValueKind == JsonValueKind.Object)
-                {
-                    string itemType = GetString(item, "type");
-                    if (itemType is "command_execution" or "mcp_tool_call" or "web_search" or "file_change" or "collab_tool_call")
-                    {
-                        response.Failure = Failure(AiErrorCode.PolicyViolation);
-                    }
-                    else if (type == "item.completed" && itemType == "agent_message")
-                    {
-                        response.Text = GetString(item, "text");
-                    }
-                }
-
-                if (type == "turn.completed")
-                {
-                    response.Completed = true;
-                    string completedModel = GetString(root, "model");
-                    if (!string.IsNullOrWhiteSpace(completedModel))
-                    {
-                        response.Model = completedModel;
-                    }
-                }
-            }
-            else if (type == "message_end" && root.TryGetProperty("message", out JsonElement message))
-            {
-                ReadPiMessage(message, response);
-            }
-            else if (type == "agent_end" && root.TryGetProperty("messages", out JsonElement messages) && messages.ValueKind == JsonValueKind.Array)
-            {
-                foreach (JsonElement completed in messages.EnumerateArray())
-                {
-                    ReadPiMessage(completed, response);
-                }
-            }
-            else if (type is "tool_execution_start" or "tool_execution_end")
-            {
-                response.Failure = Failure(AiErrorCode.PolicyViolation);
-            }
+            ReadNativeEvent(kernel, document.RootElement, response);
         }
 
         if (response.Model.Length > 256 || response.Model.Any(char.IsControl))
@@ -854,6 +822,93 @@ public sealed class RouteDispatcher
         }
 
         return response;
+    }
+
+    private static void ReadNativeEvent(string kernel, JsonElement root, KernelResponse response)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            response.Failure = Failure(AiErrorCode.InvalidPayload);
+            return;
+        }
+
+        string type = GetString(root, "type");
+        if (type is "error" or "turn.failed")
+        {
+            JsonElement error = root.TryGetProperty("error", out JsonElement nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
+            KernelExecutionResult failure = ClassifyEndpointFailure(GetString(error, "message"), error);
+            if (type == "turn.failed")
+            {
+                response.Completed = false;
+                response.Text = string.Empty;
+            }
+
+            response.TransientFailure = failure;
+        }
+
+        if (kernel == AiKernelCatalog.Codex)
+        {
+            if (type == "thread.started")
+            {
+                string threadId = GetString(root, "thread_id");
+                if (!string.IsNullOrWhiteSpace(threadId))
+                {
+                    response.ThreadId = threadId;
+                }
+
+                string startedModel = GetString(root, "model");
+                if (!string.IsNullOrWhiteSpace(startedModel))
+                {
+                    response.Model = startedModel;
+                }
+            }
+            else if (type == "turn.started")
+            {
+                string turnModel = GetString(root, "model");
+                if (!string.IsNullOrWhiteSpace(turnModel))
+                {
+                    response.Model = turnModel;
+                }
+            }
+
+            if ((type is "item.started" or "item.completed") && root.TryGetProperty("item", out JsonElement item) && item.ValueKind == JsonValueKind.Object)
+            {
+                string itemType = GetString(item, "type");
+                if (itemType is "command_execution" or "mcp_tool_call" or "web_search" or "file_change" or "collab_tool_call")
+                {
+                    response.Failure = Failure(AiErrorCode.PolicyViolation);
+                }
+                else if (type == "item.completed" && itemType == "agent_message")
+                {
+                    response.Text = GetString(item, "text");
+                }
+            }
+
+            if (type == "turn.completed")
+            {
+                response.Completed = true;
+                string completedModel = GetString(root, "model");
+                if (!string.IsNullOrWhiteSpace(completedModel))
+                {
+                    response.Model = completedModel;
+                }
+            }
+        }
+        else if (type == "message_end" && root.TryGetProperty("message", out JsonElement message))
+        {
+            ReadPiMessage(message, response);
+        }
+        else if (type == "agent_end" && root.TryGetProperty("messages", out JsonElement messages) && messages.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement completed in messages.EnumerateArray())
+            {
+                ReadPiMessage(completed, response);
+            }
+        }
+        else if (type is "tool_execution_start" or "tool_execution_end")
+        {
+            response.Failure = Failure(AiErrorCode.PolicyViolation);
+        }
     }
 
     private static void ReadPiMessage(JsonElement message, KernelResponse response)

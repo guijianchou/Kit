@@ -942,8 +942,8 @@
                                                 </StackPanel>
                                             </DropDownButton.Content>
                                             <DropDownButton.Flyout>
-                                                <Flyout>
-                                                    <StackPanel Spacing="12">
+                                                <Flyout Opening="OnAuditHistoryOpening">
+                                                    <StackPanel x:Name="AuditHistoryContent" x:Load="False" Spacing="12">
                                                         <CalendarDatePicker x:Uid="AIHub_AuditDatePicker" services:RuntimeLocalization.Uid="AIHub_AuditDatePicker" Date="{x:Bind ViewModel.SelectedAuditDate, Mode=OneWay}" MaxDate="{x:Bind ViewModel.LatestSelectableAuditDate}" DateChanged="OnAuditDateChanged" />
                                                         <Button Content="{x:Bind ViewModel.LatestAuditLabel}" Command="{x:Bind ViewModel.SelectLatestCommand}" AutomationProperties.AutomationId="AIHub_SelectLatestButton" />
                                                     </StackPanel>
@@ -1845,9 +1845,9 @@
                                     <Border CornerRadius="{StaticResource OverlayCornerRadius}" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                             Visibility="{x:Bind ViewModel.HasUserDirectorySummaries, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
-                                        <Expander Header="{x:Bind ViewModel.UserDirectoryLabel}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        <Expander x:Name="OptimizationDirectoriesExpander" Expanding="OnDirectorySummariesExpanding" Header="{x:Bind ViewModel.UserDirectoryLabel}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                                   Background="Transparent" BorderThickness="0">
-                                            <ItemsControl ItemsSource="{x:Bind ViewModel.UserDirectorySummaries}" HorizontalContentAlignment="Stretch" Padding="6,8">
+                                            <ItemsControl x:Name="OptimizationDirectorySummaryContent" x:Load="False" ItemsSource="{x:Bind ViewModel.UserDirectorySummaries}" HorizontalContentAlignment="Stretch" Padding="6,8">
                                                 <ItemsControl.ItemsPanel>
                                                     <ItemsPanelTemplate>
                                                         <StackPanel Spacing="0" ChildrenTransitions="{StaticResource SettingsCardsAnimations}" />

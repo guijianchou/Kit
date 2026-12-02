@@ -2,14 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Kit.AIHubLib.Models;
-using Microsoft.Win32.SafeHandles;
 
 namespace Kit.AIHubLib.Storage;
 
@@ -20,53 +18,9 @@ public sealed class AuditHistoryStorage
     private readonly object _lock = new();
     private readonly string _mutexName;
     private const long MaxCachedHistoryBytes = 32L * 1024 * 1024;
-    private HistoryStamp? _selectionStamp;
+    private byte[]? _selectionHash;
     private List<AuditResult>? _selectionHistory;
     private DateOnly? _lastSelectionPruneDate;
-
-    // Both queries describe the open file. ChangeTime catches same-length in-place
-    // edits with restored write times; FileId catches atomic replacement.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FileBasicInfo
-    {
-        public long CreationTime;
-        public long LastAccessTime;
-        public long LastWriteTime;
-        public long ChangeTime;
-        public uint FileAttributes;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FileIdInfo
-    {
-        public ulong Volume;
-        public ulong IdLow;
-        public ulong IdHigh;
-    }
-
-    private readonly record struct HistoryStamp(ulong Volume, ulong IdLow, ulong IdHigh, long ChangeTime, long WriteTime, long Length);
-
-    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetBasicInfo(SafeFileHandle handle, int infoClass, out FileBasicInfo info, uint size);
-
-    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetIdInfo(SafeFileHandle handle, int infoClass, out FileIdInfo info, uint size);
-
-    private static HistoryStamp? GetHistoryStamp(FileStream stream)
-    {
-        if (OperatingSystem.IsWindows() && stream.Length <= MaxCachedHistoryBytes
-            && GetBasicInfo(stream.SafeFileHandle, 0 /* FileBasicInfo */, out var basic, (uint)Marshal.SizeOf<FileBasicInfo>()) && basic.ChangeTime > 0
-            && GetIdInfo(stream.SafeFileHandle, 18 /* FileIdInfo */, out var id, (uint)Marshal.SizeOf<FileIdInfo>()) && (id.IdLow | id.IdHigh) != 0)
-        {
-            return new(id.Volume, id.IdLow, id.IdHigh, basic.ChangeTime, basic.LastWriteTime, stream.Length);
-        }
-
-        return null;
-    }
 
     public AuditHistoryStorage(string? customDirectory = null)
     {
@@ -137,8 +91,11 @@ public sealed class AuditHistoryStorage
 
         using (stream)
         {
-            var stamp = GetHistoryStamp(stream);
-            bool hit = stamp.HasValue && stamp == _selectionStamp && _selectionHistory is not null;
+            // Same-length edits can preserve all visible file timestamps. Validate
+            // the bytes using the same writer-excluding handle used by the parser.
+            byte[]? hash = stream.Length <= MaxCachedHistoryBytes ? SHA256.HashData(stream) : null;
+            stream.Position = 0;
+            bool hit = hash is not null && hash.AsSpan().SequenceEqual(_selectionHash) && _selectionHistory is not null;
             var history = hit ? _selectionHistory! : ReadHistoryList(stream);
             DateTime cutoff = DateTime.UtcNow.AddDays(-RetentionDays);
             if (history.Any(item => Utc(item.Timestamp) < cutoff))
@@ -147,10 +104,10 @@ public sealed class AuditHistoryStorage
                 _selectionHistory = null;
                 history.RemoveAll(item => Utc(item.Timestamp) < cutoff);
                 WriteHistory(history);
-                stamp = null; // Replacement will acquire its own identity on the next lookup.
+                hash = null; // The saved file now contains the pruned list.
             }
-            _selectionStamp = stamp;
-            _selectionHistory = stamp.HasValue && history.Count <= MaxRetainedAudits ? history : null;
+            _selectionHash = hash;
+            _selectionHistory = hash is not null && history.Count <= MaxRetainedAudits ? history : null;
             return history;
         }
     }

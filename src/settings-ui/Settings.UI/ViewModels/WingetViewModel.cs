@@ -73,6 +73,9 @@ public sealed partial class WingetPackageRow(WingetPackageUpdate package) : Obse
 
 public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizable
 {
+    private static readonly TimeSpan ActivePollInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(5);
+
     private readonly ISettingsRepository<GeneralSettings> generalRepository;
     private readonly ISettingsRepository<WingetSettings> moduleRepository;
     private readonly Func<string, int> sendMessage;
@@ -87,7 +90,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
     private int activeTabIndex;
     private string updateFilterText = string.Empty;
     private string searchQuery = string.Empty;
-    private bool polling;
+    private Task currentPoll = Task.CompletedTask;
     private bool disposed;
     private bool connected;
     private bool requestPending;
@@ -119,7 +122,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
         dispatcher = DispatcherQueue.GetForCurrentThread();
         var runtimeDirectory = Directory.GetParent(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar))!.FullName;
         client = new KitServicePipeClient("Winget", Path.Combine(runtimeDirectory, "Kit.WingetService.exe"));
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        timer = new DispatcherTimer { Interval = ActivePollInterval };
         timer.Tick += OnTimerTick;
         generalRepository.SettingsChanged += OnGeneralSettingsChanged;
     }
@@ -423,9 +426,11 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
         if (!active)
         {
             timer.Stop();
-            pageLifetime?.Cancel();
-            pageLifetime?.Dispose();
+            var previous = pageLifetime;
             pageLifetime = null;
+            currentPoll = Task.CompletedTask;
+            previous?.Cancel();
+            previous?.Dispose();
             return;
         }
 
@@ -435,6 +440,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
         }
 
         pageLifetime = new CancellationTokenSource();
+        UpdatePollingInterval();
         timer.Start();
         _ = PollAsync();
     }
@@ -541,7 +547,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
                 }
             }
 
-            await PollAsync();
+            await PollAfterCommandAsync(token);
         }
         catch (OperationCanceledException)
         {
@@ -669,8 +675,37 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
 
     private async void OnTimerTick(object? sender, object e) => await PollAsync();
 
+    private void UpdatePollingInterval()
+    {
+        var interval = IsEnabled && (!connected || IsAwaitingDetection || status.IsBusy || status.RecoveryRequired || requestPending || cancellationPending)
+            ? ActivePollInterval
+            : IdlePollInterval;
+        if (timer.Interval != interval)
+        {
+            timer.Interval = interval;
+        }
+    }
+
+    private async Task PollAfterCommandAsync(CancellationToken token)
+    {
+        // A read already in flight may describe the state before the acknowledgement.
+        await currentPoll.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        await PollAsync();
+    }
+
     private Task PollAsync()
     {
+        if (disposed || !IsEnabled || pageLifetime == null)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (!currentPoll.IsCompleted)
+        {
+            return currentPoll;
+        }
+
         var previousContext = SynchronizationContext.Current;
         try
         {
@@ -679,7 +714,8 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(dispatcher));
             }
 
-            return PollCoreAsync();
+            currentPoll = PollCoreAsync(pageLifetime);
+            return currentPoll;
         }
         finally
         {
@@ -687,32 +723,27 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
         }
     }
 
-    private async Task PollCoreAsync()
+    private async Task PollCoreAsync(CancellationTokenSource lifetime)
     {
-        if (polling || disposed || !IsEnabled || pageLifetime == null)
-        {
-            return;
-        }
-
-        var lifetime = pageLifetime;
         var token = lifetime.Token;
         bool IsCurrentPoll() => !disposed && IsEnabled && !token.IsCancellationRequested && ReferenceEquals(pageLifetime, lifetime);
-        polling = true;
         try
         {
             var reply = await client.SendCommandAsync("get-status", ct: token);
+            if (!IsCurrentPoll())
+            {
+                return;
+            }
+
             if (!reply.Success || string.IsNullOrEmpty(reply.DataJson))
             {
                 throw new InvalidOperationException(reply.Error?.Message ?? L("RequestFailed"));
             }
 
-            var updated = JsonSerializer.Deserialize(reply.DataJson, WingetServiceJsonContext.Default.WingetServiceStatus);
-            if (updated == null || !IsCurrentPoll())
-            {
-                return;
-            }
-
+            var updated = JsonSerializer.Deserialize(reply.DataJson, WingetServiceJsonContext.Default.WingetServiceStatus)
+                ?? throw new InvalidOperationException(L("RequestFailed"));
             ApplyStatus(updated);
+            EnsureInstalledLoaded();
         }
         catch (OperationCanceledException)
         {
@@ -721,6 +752,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
                 // The active page was not cancelled, so the transport timed out.
                 connected = false;
                 connectionError = L("ServiceUnavailable");
+                NotifyState();
             }
         }
         catch (Exception ex)
@@ -729,24 +761,7 @@ public sealed partial class WingetViewModel : PageViewModelBase, ILiveLocalizabl
             {
                 connected = false;
                 connectionError = L("ServiceUnavailable") + " " + ex.Message;
-            }
-        }
-        finally
-        {
-            polling = false;
-            if (!disposed)
-            {
                 NotifyState();
-                if (IsCurrentPoll())
-                {
-                    EnsureInstalledLoaded();
-                }
-                else if (IsEnabled && pageLifetime != null && !ReferenceEquals(pageLifetime, lifetime))
-                {
-                    // A fast return can happen before the cancelled poll unwinds.
-                    // Its polling guard must not consume the new page's first read.
-                    _ = PollAsync();
-                }
             }
         }
     }

@@ -65,6 +65,10 @@ public class BackupArchiveCacheTests
 
         Assert.AreEqual("older", utility.GetLatestSettingsBackupManifest(directory)["BackupSource"].ToString());
         Assert.AreEqual(olderName, utility.GetLatestBackupFileName(directory));
+        var snapshot = utility.ReadBackupStatus(fixture.BackupDirectory("settings"), directory);
+        Assert.AreEqual(olderName, snapshot.FileName);
+        Assert.AreEqual("older", snapshot.BackupSource);
+        Assert.IsTrue(snapshot.HasManifest);
     }
 
     [TestMethod]

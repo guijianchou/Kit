@@ -336,7 +336,7 @@
                     <Grid>
                         <ContentControl x:Name="AiServiceSettingsSurface" HorizontalContentAlignment="Stretch" IsTabStop="False"
                                         Opacity="0" IsEnabled="False" IsHitTestVisible="False">
-                            <StackPanel Spacing="{StaticResource SettingsCardSpacing}">
+                            <StackPanel x:Name="AiServiceSettingsEditors" x:Load="False" Spacing="{StaticResource SettingsCardSpacing}">
                                 <tkcontrols:SettingsCard
                                     x:Name="GeneralPageAiHubMasterCard"
                                     x:Uid="General_AiHubSettings" services:RuntimeLocalization.Uid="General_AiHubSettings"

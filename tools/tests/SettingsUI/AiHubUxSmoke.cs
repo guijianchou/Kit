@@ -812,7 +812,7 @@ internal static partial class AiHubUxSmoke
         Invoke(vm, "ApplyHistoricalAudit", history);
         Require(vm.AllIssues.Count == 1 && !vm.HasAiReport && vm.AiReportFindings.Count == 0 && Field<List<SecurityEvent>>(vm, "_lastAuditEvents").Count == 0, "Historical snapshot must clear unrelated AI report and event evidence.");
         Require(string.IsNullOrEmpty(vm.AuditElapsedText), "Historical snapshots must not display elapsed time from the previous scan.");
-        await (Task)Invoke(vm, "LoadAuditForDateAsync", new DateTime(1901, 1, 1));
+        await (Task)Invoke(vm, "LoadAuditSelectionAsync", new DateTime(1901, 1, 1));
         await NextRendering();
         Require(vm.AllIssues.Count == 0 && !vm.HasAuditData && vm.HealthScoreText == "—", "A date without a snapshot must clear old findings and score.");
         Log("Historical report/evidence isolation and empty-date reset PASS");

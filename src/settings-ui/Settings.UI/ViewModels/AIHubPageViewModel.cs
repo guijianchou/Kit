@@ -155,7 +155,20 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     private readonly Lazy<CacheCleanupService> _cacheCleanupService = new(() => new CacheCleanupService());
     private readonly DownloadOrganizerService _downloadOrganizerService = new();
     private readonly OptimizationHistoryStorage _optimizationHistoryStorage = new();
-    private readonly Task<AuditHistoryStorage> _auditHistoryStorageTask = Task.Run(() => new AuditHistoryStorage());
+    private readonly object _historyStorageLock = new();
+    private Task<AuditHistoryStorage> _auditHistoryStorageTask;
+
+    private Task<AuditHistoryStorage> GetAuditHistoryStorageAsync()
+    {
+        lock (_historyStorageLock)
+        {
+            if (_auditHistoryStorageTask == null || _auditHistoryStorageTask.IsFaulted)
+            {
+                _auditHistoryStorageTask = Task.Run(() => new AuditHistoryStorage());
+            }
+            return _auditHistoryStorageTask;
+        }
+    }
     private readonly AIHubPresentationCollection<AiReportFinding> _aiReportFindings = new();
     private readonly List<SecurityEvent> _lastAuditEvents = new();
     private readonly ScanProgressModel _scanProgress = new();
@@ -215,6 +228,10 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     private string _selectedAuditLabel = "AIHub_SelectedAudit_Latest".GetLocalizedOrFallback("Latest audit");
     private DateTimeOffset? _selectedAuditDate = DateTimeOffset.Now;
     private bool _suppressAuditDateLoad;
+    private bool _initialAuditHistoryRequested;
+    private DateTime? _pendingAuditDate;
+    private DateTime? _failedAuditDate;
+    private bool _historyReadFailed;
     private long _auditHistoryGeneration;
     private string _activityScansText = "0";
     private string _activityFindingsText = "0";
@@ -283,6 +300,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         FastScanCommand = new RelayCommand(() => RunAudit(fast: true), () => IsEnabled && !_isAuditing && !_isAiAnalyzing);
         FullScanCommand = new RelayCommand(() => RunAudit(fast: false), () => IsEnabled && !_isAuditing && !_isAiAnalyzing);
         SelectLatestCommand = new RelayCommand(LoadRecentAudit, () => CanConfigureAudit);
+        RetryAuditHistoryCommand = new RelayCommand(() => _ = LoadAuditSelectionAsync(_failedAuditDate), () => CanRetryAuditHistory);
         DeepAnalyzeCommand = new RelayCommand(() => RunDeepAnalysis(), () => CanRunDeepAnalysis);
         CancelAuditCommand = new RelayCommand(() => _auditCts?.Cancel(), () => IsAuditing || IsAiAnalyzing);
         ResetFindingFiltersCommand = new RelayCommand(ResetFindingFilters);
@@ -302,8 +320,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         InitializeFluentView();
         RefreshOptimizationHistoryCommand = new RelayCommand(() => _ = RefreshOptimizationHistoryAsync());
 
-        // Load cached audit history
-        LoadRecentAudit();
+        EnsureInitialAuditHistory();
         _ = LoadDownloadsPathAsync();
 
         // Seed the indicator from the cached verdict. This deliberately does not probe:
@@ -465,6 +482,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
 
             if (Set(ref _activeTabIndex, value))
             {
+                EnsureInitialAuditHistory();
                 if (value == 1 && !_optimizationHistoryLoaded)
                 {
                     _ = RefreshOptimizationHistoryAsync();
@@ -472,6 +490,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
                 OnPropertyChanged(nameof(StatusMessage));
                 OnPropertyChanged(nameof(StatusSeverity));
                 OnPropertyChanged(nameof(IsStatusOpen));
+                RefreshHistoryRetry();
                 try
                 {
                     _moduleSettingsRepository.SettingsConfig.Properties.ActiveTabIndex.Value = value;
@@ -545,16 +564,17 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         get => _selectedAuditDate;
         set
         {
-            if (!_suppressAuditDateLoad && !CanConfigureAudit)
+            if (_suppressAuditDateLoad)
             {
+                Set(ref _selectedAuditDate, value);
                 return;
             }
 
-            if (Set(ref _selectedAuditDate, value) && !_suppressAuditDateLoad && value.HasValue)
+            if (CanConfigureAudit && value is { } date
+                && date.Date != (_pendingAuditDate ?? _selectedAuditDate?.Date))
             {
                 CancelAuditForNavigation();
-                _auditHistoricalSelection = true;
-                _ = LoadAuditForDateAsync(value.Value.LocalDateTime.Date);
+                _ = LoadAuditSelectionAsync(date.Date);
             }
         }
     }
@@ -564,7 +584,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     internal async Task<WeeklyAuditReport> LoadWeeklyReportAsync()
     {
         var endDate = DateOnly.FromDateTime(SelectedAuditDate?.Date ?? DateTime.Today);
-        var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
+        var storage = await GetAuditHistoryStorageAsync().ConfigureAwait(false);
         return await storage.LoadWeeklyReportAsync(endDate, TimeZoneInfo.Local).ConfigureAwait(false);
     }
 
@@ -1011,6 +1031,16 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     public ICommand FullScanCommand { get; }
 
     public ICommand SelectLatestCommand { get; }
+
+    public ICommand RetryAuditHistoryCommand { get; }
+
+    public bool CanRetryAuditHistory => ActiveTabIndex == 0 && _historyReadFailed && !IsAuditing && !IsAiAnalyzing;
+
+    private void RefreshHistoryRetry()
+    {
+        OnPropertyChanged(nameof(CanRetryAuditHistory));
+        ((RelayCommand)RetryAuditHistoryCommand).OnCanExecuteChanged();
+    }
 
     /// <summary>Runs the configured AI kernel over the highest-severity findings.</summary>
     public ICommand DeepAnalyzeCommand { get; }
@@ -1862,6 +1892,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         ((RelayCommand)FastScanCommand).OnCanExecuteChanged();
         ((RelayCommand)FullScanCommand).OnCanExecuteChanged();
         ((RelayCommand)SelectLatestCommand).OnCanExecuteChanged();
+        RefreshHistoryRetry();
         ((RelayCommand)DeepAnalyzeCommand).OnCanExecuteChanged();
         OnPropertyChanged(nameof(DeepAnalyzeHint));
         RefreshAuditActions();
@@ -1897,6 +1928,8 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         }
         else
         {
+            _historyReadFailed = false;
+            RefreshHistoryRetry();
             _statusMessage = message;
             _statusSeverity = severity;
             _isStatusOpen = true;
@@ -2037,9 +2070,8 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         try
         {
             int retentionDays = _moduleSettingsRepository.SettingsConfig.Properties.RetentionDays.Value;
-            var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
-            await storage.SaveHistoryAsync(result, retentionDays).ConfigureAwait(false);
-            AuditHistoryStatistics statistics = await storage.GetStatisticsAsync().ConfigureAwait(false);
+            var storage = await GetAuditHistoryStorageAsync().ConfigureAwait(false);
+            AuditHistoryStatistics statistics = await storage.SaveHistoryAndGetStatisticsAsync(result, retentionDays).ConfigureAwait(false);
             EnqueueOnUI(() => ApplyStatistics(statistics));
         }
         catch (Exception ex)

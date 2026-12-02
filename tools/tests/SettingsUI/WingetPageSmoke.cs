@@ -162,7 +162,7 @@ internal static class WingetPageSmoke
             Require(ReferenceEquals(original, NavigationService.Frame.Content), "Winget navigation must reuse its page.");
             InvokeWindowChanged(page);
             Require((bool)typeof(WingetPage).GetField("currentPage", PrivateInstance).GetValue(page) &&
-                GetField<CancellationTokenSource>(vm, "pageLifetime") != null && GetField<DispatcherTimer>(vm, "timer").IsEnabled && !GetField<bool>(vm, "polling"),
+                GetField<CancellationTokenSource>(vm, "pageLifetime") != null && GetField<DispatcherTimer>(vm, "timer").IsEnabled && GetField<Task>(vm, "currentPoll").IsCompleted,
                 "Real cached navigation must restore activity callbacks while the disabled module prevents service requests.");
         }
         vm.SetPageActive(false);
@@ -191,7 +191,7 @@ internal static class WingetPageSmoke
             page.ViewModel.SetPageActive(false);
             InvokeWindowChanged(page);
             Require(GetField<CancellationTokenSource>(page.ViewModel, "pageLifetime") != null &&
-                GetField<DispatcherTimer>(page.ViewModel, "timer").IsEnabled && !GetField<bool>(page.ViewModel, "polling"),
+                GetField<DispatcherTimer>(page.ViewModel, "timer").IsEnabled && GetField<Task>(page.ViewModel, "currentPoll").IsCompleted,
                 "A current visible page must reactivate its lifetime on a window event, without polling a disabled module.");
 
             currentPageField.SetValue(page, false);
@@ -219,7 +219,7 @@ internal static class WingetPageSmoke
             typeof(WingetPage).GetMethod("OnLoaded", PrivateInstance).Invoke(page, new object[] { page, null });
             InvokeWindowChanged(page);
             await Settle();
-            Require(GetField<CancellationTokenSource>(vm, "pageLifetime") == null && !GetField<DispatcherTimer>(vm, "timer").IsEnabled && !GetField<bool>(vm, "polling"),
+            Require(GetField<CancellationTokenSource>(vm, "pageLifetime") == null && !GetField<DispatcherTimer>(vm, "timer").IsEnabled && GetField<Task>(vm, "currentPoll").IsCompleted,
                 "Loaded and delayed window callbacks must retain synthetic isolation without starting a service request.");
         }
         EnsureNoWorker();
@@ -234,7 +234,7 @@ internal static class WingetPageSmoke
         int statusRequests = 0;
         var vm = new WingetViewModel(general, module, _ => ++settingsMessages);
         var lifetimeField = typeof(WingetViewModel).GetField("pageLifetime", PrivateInstance);
-        var pollMethod = typeof(WingetViewModel).GetMethod("PollCoreAsync", PrivateInstance);
+        var pollMethod = typeof(WingetViewModel).GetMethod("PollAsync", PrivateInstance);
         var notifications = new HashSet<string>();
         vm.PropertyChanged += (_, args) => notifications.Add(args.PropertyName);
         string moduleKey = "WingetPageTimeout_" + Guid.NewGuid().ToString("N");
@@ -254,10 +254,10 @@ internal static class WingetPageSmoke
 
             lifetimeField.SetValue(vm, new CancellationTokenSource());
             Task leavingPage = PollOnce();
-            Require(GetField<bool>(vm, "polling"), "The cancellation fixture must have a pending real connection.");
+            Require(!GetField<Task>(vm, "currentPoll").IsCompleted, "The cancellation fixture must have a pending real connection.");
             vm.SetPageActive(false);
             await leavingPage;
-            Require(!vm.HasError && GetField<string>(vm, "connectionError") == null && !GetField<bool>(vm, "polling") &&
+            Require(!vm.HasError && GetField<string>(vm, "connectionError") == null && GetField<Task>(vm, "currentPoll").IsCompleted &&
                 vm.StatusText == WingetViewModel.L("Connecting") && vm.ReadinessTone == "Accent",
                 "Leaving the page must cancel polling without reporting a service failure.");
 
@@ -272,7 +272,7 @@ internal static class WingetPageSmoke
                 "A connection timeout must show the service error and warning state instead of remaining Connecting.");
             Require(notifications.Contains(nameof(WingetViewModel.StatusText)) && notifications.Contains(nameof(WingetViewModel.HasError)) &&
                 notifications.Contains(nameof(WingetViewModel.ReadinessTone)), "Connection failures must notify the existing UI bindings.");
-            Require(!GetField<CancellationTokenSource>(vm, "pageLifetime").IsCancellationRequested && !GetField<bool>(vm, "polling"),
+            Require(!GetField<CancellationTokenSource>(vm, "pageLifetime").IsCancellationRequested && GetField<Task>(vm, "currentPoll").IsCompleted,
                 "A timeout must leave the current lifetime available for retry.");
 
             await using (var server = new KitServicePipeServer(moduleKey, (request, _) =>
@@ -320,13 +320,23 @@ internal static class WingetPageSmoke
         int requests = 0;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeCommand = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBeforeCommand = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool checking = false;
         var vm = new WingetViewModel(general, module, _ => ++settingsMessages);
         string moduleKey = "WingetReentry_" + Guid.NewGuid().ToString("N");
         var refreshed = Snapshot() with { Availability = Available with { Version = "reentered" } };
         await using var server = new KitServicePipeServer(moduleKey, async (request, token) =>
         {
-            Require(request.Command == "get-status" && request.PayloadJson == null, "Reentry may only read its isolated service snapshot.");
-            if (Interlocked.Increment(ref requests) == 1)
+            if (request.Command == "check")
+            {
+                checking = true;
+                return KitPipeResponse.Ok(JsonSerializer.Serialize(new WingetServiceAck(true, "synthetic-check"), WingetServiceJsonContext.Default.WingetServiceAck));
+            }
+
+            Require(request.Command == "get-status" && request.PayloadJson == null, "The isolated fixture may only check and read status.");
+            int read = Interlocked.Increment(ref requests);
+            if (read == 1)
             {
                 entered.TrySetResult();
                 await release.Task.WaitAsync(token);
@@ -336,7 +346,14 @@ internal static class WingetPageSmoke
                 }, WingetServiceJsonContext.Default.WingetServiceStatus));
             }
 
-            return KitPipeResponse.Ok(JsonSerializer.Serialize(refreshed, WingetServiceJsonContext.Default.WingetServiceStatus));
+            if (read == 6)
+            {
+                beforeCommand.TrySetResult();
+                await releaseBeforeCommand.Task.WaitAsync(token);
+            }
+
+            var state = checking ? refreshed with { IsBusy = true, OperationKind = "check", OperationId = "synthetic-check", Phase = "Checking" } : refreshed;
+            return KitPipeResponse.Ok(JsonSerializer.Serialize(state, WingetServiceJsonContext.Default.WingetServiceStatus));
         });
         async Task WaitFor(Func<bool> condition)
         {
@@ -359,7 +376,7 @@ internal static class WingetPageSmoke
             var timer = GetField<DispatcherTimer>(vm, "timer");
             timer.Stop();
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Require(GetField<bool>(vm, "polling"), "Old page read must still be in flight.");
+            Require(!GetField<Task>(vm, "currentPoll").IsCompleted, "Old page read must still be in flight.");
 
             // Return before the cancelled request can execute its UI continuation.
             // Stop the timer so it cannot rescue a lost immediate activation read.
@@ -369,7 +386,7 @@ internal static class WingetPageSmoke
             Require(vm.StatusText == WingetViewModel.L("Ready") && vm.VersionText == WingetViewModel.L("VersionUnknown") && !vm.HasError,
                 "Returning must retain real readiness, including an unknown optional version, while revalidating status.");
             release.TrySetResult();
-            await WaitFor(() => !GetField<bool>(vm, "polling") && vm.VersionText == "WinGet reentered");
+            await WaitFor(() => GetField<Task>(vm, "currentPoll").IsCompleted && vm.VersionText == "WinGet reentered");
             Require(requests == 2 && !timer.IsEnabled && !vm.HasError, "The cancelled read must immediately hand off to one replacement read without a timer tick or stale detection publication.");
             Require(ReferenceEquals(row, vm.Packages[0]) && vm.SearchQuery == "retained query", "Readiness refresh must preserve package row identity and the user's query.");
 
@@ -379,16 +396,33 @@ internal static class WingetPageSmoke
                 vm.SetPageActive(true);
                 timer.Stop();
                 Require(vm.StatusText == WingetViewModel.L("Ready") && vm.VersionText == "WinGet reentered", "Warm reentry must not revert to detection text.");
-                await WaitFor(() => !GetField<bool>(vm, "polling"));
+                await WaitFor(() => GetField<Task>(vm, "currentPoll").IsCompleted);
             }
 
             Require(requests == 5 && settingsMessages == 0, "Repeated activation must only read status, without triggering package refresh or settings writes.");
+            TimeSpan idleInterval = timer.Interval;
+            Require(idleInterval > TimeSpan.FromSeconds(1), "A connected idle page should poll less often than an active operation.");
+            Task idleRead = (Task)typeof(WingetViewModel).GetMethod("PollAsync", PrivateInstance).Invoke(vm, null);
+            await beforeCommand.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Task check = vm.RequestAsync("check");
+            Require(timer.Interval == TimeSpan.FromSeconds(1) && !vm.CanCheck,
+                "Submitting a check must immediately restore active cadence and guard against duplicate submissions.");
+            releaseBeforeCommand.TrySetResult();
+            await Task.WhenAll(idleRead, check).WaitAsync(TimeSpan.FromSeconds(8));
+            Require(requests == 7 && !timer.IsEnabled && vm.IsBusy && vm.CanCancelOperation && timer.Interval == TimeSpan.FromSeconds(1),
+                "The acknowledged command must read its new busy state even when an earlier status read was in flight and the timer is stopped.");
+            Apply(vm, refreshed);
+            Require(!vm.IsBusy && vm.CanCheck && timer.Interval == idleInterval,
+                "Completing the operation must return a ready page to idle polling.");
+            Apply(vm, refreshed with { RecoveryRequired = true });
+            Require(timer.Interval == TimeSpan.FromSeconds(1), "Service recovery must retain the active cadence.");
             EnsureNoWorker();
-            Log("Readiness rapid reentry, cancelled-read handoff, retained rows/query, and no timer rescue PASS");
+            Log("Readiness rapid reentry, retained rows/query, idle/busy/recovery cadence, and immediate post-command refresh PASS");
         }
         finally
         {
             release.TrySetResult();
+            releaseBeforeCommand.TrySetResult();
             vm.Dispose();
             general.SettingsConfig.Enabled.Winget = originallyEnabled;
         }

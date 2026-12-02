@@ -134,6 +134,7 @@ try {
             @{
                 timestamp = $timestamp; scanStart = $timestamp.AddDays(-2); scanEnd = $timestamp
                 eventsScanned = 120; healthScore = 0; analysisOutcome = 'ok'; findings = @($findings)
+                aiReportSummary = 'First-open synthetic audit report.'
             }
         }
         $syntheticHistoryPath = Join-Path $env:LOCALAPPDATA 'Kit\AiHub\State\audit_history.json'

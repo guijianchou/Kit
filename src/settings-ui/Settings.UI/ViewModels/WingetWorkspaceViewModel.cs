@@ -967,17 +967,7 @@ public sealed partial class WingetViewModel
             onAccepted?.Invoke(ack);
             do
             {
-                if (request.Command is "clear-old-history" or "clear-history")
-                {
-                    // Drain an older status request before fetching the durable
-                    // cleanup result, so it cannot republish the removed rows.
-                    while (polling)
-                    {
-                        await Task.Delay(25, token);
-                    }
-                }
-
-                await PollAsync();
+                await PollAfterCommandAsync(token);
                 if (!IsCurrent())
                 {
                     return false;

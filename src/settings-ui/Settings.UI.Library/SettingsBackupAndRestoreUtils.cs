@@ -549,11 +549,12 @@ namespace Kit.Settings.UI.Library
         /// The backup will usually be a backup file that has to be extracted to a temp folder. This will do that for us.
         /// </remarks>
         private string GetLatestSettingsFolder(string settingsBackupAndRestoreDir = null) =>
-            GetLatestSettingsFolder(settingsBackupAndRestoreDir, out _);
+            GetLatestSettingsFolder(settingsBackupAndRestoreDir, out _, out _);
 
-        private string GetLatestSettingsFolder(string settingsBackupAndRestoreDir, out string backupFileName)
+        private string GetLatestSettingsFolder(string settingsBackupAndRestoreDir, out string backupFileName, out JsonNode manifest)
         {
             backupFileName = null;
+            manifest = null;
             settingsBackupAndRestoreDir ??= GetSettingsBackupAndRestoreDir();
 
             if (string.IsNullOrEmpty(settingsBackupAndRestoreDir) || !Directory.Exists(settingsBackupAndRestoreDir))
@@ -567,6 +568,8 @@ namespace Kit.Settings.UI.Library
                 return null;
             }
 
+            // Keep the newest file name visible even when none of the archives can be read.
+            backupFileName = sortedBackups[0].FileName;
             var tempPath = Path.GetTempPath();
 
             // Try each available backup starting with the newest. If the newest is damaged, fall back to the next one!
@@ -604,6 +607,7 @@ namespace Kit.Settings.UI.Library
                             if (manifestNode != null)
                             {
                                 backupFileName = backup.FileName;
+                                manifest = manifestNode;
                                 ThreadPool.QueueUserWorkItem((x) =>
                                 {
                                     try
@@ -636,21 +640,8 @@ namespace Kit.Settings.UI.Library
         /// </summary>
         public string GetLatestBackupFileName(string settingsBackupAndRestoreDir = null)
         {
-            settingsBackupAndRestoreDir ??= GetSettingsBackupAndRestoreDir();
-
-            if (string.IsNullOrEmpty(settingsBackupAndRestoreDir) || !Directory.Exists(settingsBackupAndRestoreDir))
-            {
-                return string.Empty;
-            }
-
-            var sortedBackups = GetSortedBackupFiles(settingsBackupAndRestoreDir);
-            if (sortedBackups.Count == 0)
-            {
-                return string.Empty;
-            }
-
-            _ = GetLatestSettingsFolder(settingsBackupAndRestoreDir, out string backupFileName);
-            return backupFileName ?? sortedBackups[0].FileName;
+            _ = GetLatestSettingsFolder(settingsBackupAndRestoreDir, out string backupFileName, out _);
+            return backupFileName ?? string.Empty;
         }
 
         /// <summary>
@@ -658,19 +649,8 @@ namespace Kit.Settings.UI.Library
         /// </summary>
         public JsonNode GetLatestSettingsBackupManifest(string settingsBackupAndRestoreDir = null)
         {
-            var folder = GetLatestSettingsFolder(settingsBackupAndRestoreDir);
-            if (folder == null)
-            {
-                return null;
-            }
-
-            string manifestFile = Path.Combine(folder, "manifest.json");
-            if (!File.Exists(manifestFile))
-            {
-                return null;
-            }
-
-            return JsonNode.Parse(File.ReadAllText(manifestFile));
+            _ = GetLatestSettingsFolder(settingsBackupAndRestoreDir, out _, out var manifest);
+            return manifest;
         }
 
         /// <summary>
@@ -789,14 +769,34 @@ namespace Kit.Settings.UI.Library
         /// <remarks>
         /// This is a wrapper for BackupSettingsInternal, so we can check the time to run.
         /// </remarks>
-        public (bool Success, string Message, string Severity, bool LastBackupExists, string OptionalMessage) BackupSettings(string appBasePath, string settingsBackupAndRestoreDir, bool dryRun)
+        public (bool Success, string Message, string Severity, bool LastBackupExists, string OptionalMessage) BackupSettings(string appBasePath, string settingsBackupAndRestoreDir, bool dryRun) =>
+            BackupSettings(appBasePath, settingsBackupAndRestoreDir, dryRun, out _);
+
+        private (bool Success, string Message, string Severity, bool LastBackupExists, string OptionalMessage) BackupSettings(string appBasePath, string settingsBackupAndRestoreDir, bool dryRun, out (string FileName, JsonNode Manifest)? archive)
         {
             var sw = Stopwatch.StartNew();
-            var results = BackupSettingsInternal(appBasePath, settingsBackupAndRestoreDir, dryRun);
+            var results = BackupSettingsInternal(appBasePath, settingsBackupAndRestoreDir, dryRun, out archive);
             sw.Stop();
             Logger.LogInfo($"BackupSettings completed: dryRun={dryRun}, success={results.Success}, severity={results.Severity}, previousBackup={results.LastBackupExists}, elapsedMs={sw.ElapsedMilliseconds}");
             lastBackupSettingsResults = (results.Success, results.Severity, results.LastBackupExists, DateTime.UtcNow);
             return results;
+        }
+
+        // A dry run compares against the latest valid archive. Reuse that exact
+        // selection for all three UI fields, including corruption fallback.
+        public BackupStatusSnapshot ReadBackupStatus(string appBasePath, string settingsBackupAndRestoreDir)
+        {
+            var result = BackupSettings(appBasePath, settingsBackupAndRestoreDir, true, out var archive);
+            if (!archive.HasValue)
+            {
+                // A dry run can finish early, e.g. before its settings rules exist.
+                _ = GetLatestSettingsFolder(settingsBackupAndRestoreDir, out var name, out var manifest);
+                archive = (name, manifest);
+            }
+
+            var (fileName, node) = archive.Value;
+            var fields = node as JsonObject;
+            return new BackupStatusSnapshot(fileName, node != null, fields?["BackupSource"]?.ToString(), fields?["CreateDateTime"]?.ToString(), result.Success, result.Severity == "Error", result.LastBackupExists, DateTime.UtcNow);
         }
 
         /// <summary>
@@ -830,8 +830,9 @@ namespace Kit.Settings.UI.Library
         /// A tuple that indicates if the backup was done or not, and a message.
         /// The message usually is a localized reference key.
         /// </returns>
-        private (bool Success, string Message, string Severity, bool LastBackupExists, string OptionalMessage) BackupSettingsInternal(string appBasePath, string settingsBackupAndRestoreDir, bool dryRun)
+        private (bool Success, string Message, string Severity, bool LastBackupExists, string OptionalMessage) BackupSettingsInternal(string appBasePath, string settingsBackupAndRestoreDir, bool dryRun, out (string FileName, JsonNode Manifest)? archive)
         {
+            archive = null;
             var lastBackupExists = false;
 
             lock (backupSettingsInternalLock)
@@ -898,7 +899,8 @@ namespace Kit.Settings.UI.Library
                     var now = DateTime.Now;
                     string timestampStr = now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
                     var fullBackupDir = Path.Combine(Path.GetTempPath(), $"Kit_settings_{timestampStr}");
-                    var latestSettingsFolder = GetLatestSettingsFolder(settingsBackupAndRestoreDir);
+                    var latestSettingsFolder = GetLatestSettingsFolder(settingsBackupAndRestoreDir, out var latestFileName, out var latestManifest);
+                    archive = (latestFileName, latestManifest);
                     var lastBackupSettingsFiles = GetSettingsFiles(backupRestoreSettings, latestSettingsFolder).ToList().ToDictionary(x => x.Substring(latestSettingsFolder.Length));
                     AiHubSettingsBackup previousAiHubBackup = null;
                     if (latestSettingsFolder != null && IncludesAiHubService(backupRestoreSettings, latestSettingsFolder))

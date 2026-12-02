@@ -333,23 +333,21 @@ internal static class ModulePageSmoke
         File.AppendAllText(Report, $"AI Hub cold construction: directRoute={directRoute}; model={page.ViewModel.ActiveTabIndex}; selector={sections.SelectedIndex}.\n");
         for (int attempt = 0; attempt < 50 && !page.IsLoaded; attempt++) await Task.Delay(20);
         await Task.Delay(200);
-        var score = (FrameworkElement)page.FindName("AuditScoreCard");
         var scroll = (ScrollViewer)page.FindName("AiHubContentScroll");
-        var tabContent = (FrameworkElement)page.FindName("AiHubTabContent");
-        FrameworkElement auditPanel = score;
-        while (VisualTreeHelper.GetParent(auditPanel) is FrameworkElement parent && parent != tabContent)
-            auditPanel = parent;
         int expectedTab = persistedTab is >= 0 and <= 2 ? persistedTab : 0;
-        FrameworkElement expectedContent = expectedTab switch
+        string panelName = expectedTab switch
         {
-            1 => (FrameworkElement)page.FindName("OptimizationPanel"),
-            2 => (FrameworkElement)page.FindName("TaskPolicyPanel"),
-            _ => auditPanel,
+            1 => "OptimizationPanel",
+            2 => "TaskPolicyPanel",
+            _ => "AuditPanel",
         };
+        // Observe the realized panel. FindName would instantiate a deferred tab.
+        var expectedContent = (FrameworkElement)typeof(AIHubPage)
+            .GetField(panelName, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page);
         bool effectivelyVisible = expectedContent is not null;
         for (DependencyObject element = expectedContent; element is FrameworkElement framework; element = VisualTreeHelper.GetParent(element))
             effectivelyVisible &= framework.Visibility == Visibility.Visible && framework.Opacity > 0;
-        File.AppendAllText(Report, $"AI Hub cold first frame: persisted={persistedTab}; loaded={page.IsLoaded}; model={page.ViewModel.ActiveTabIndex}; selector={sections.SelectedIndex}; auditVisibility={auditPanel.Visibility}; auditSize={auditPanel.ActualWidth:F1}x{auditPanel.ActualHeight:F1}; scoreSize={score.ActualWidth:F1}x{score.ActualHeight:F1}; viewport={scroll.ViewportHeight:F1}; expectedContentSize={expectedContent?.ActualWidth:F1}x{expectedContent?.ActualHeight:F1}; effectiveVisible={effectivelyVisible}.\n");
+        File.AppendAllText(Report, $"AI Hub cold first frame: persisted={persistedTab}; loaded={page.IsLoaded}; model={page.ViewModel.ActiveTabIndex}; selector={sections.SelectedIndex}; panel={panelName}; viewport={scroll.ViewportHeight:F1}; expectedContentSize={expectedContent?.ActualWidth:F1}x{expectedContent?.ActualHeight:F1}; effectiveVisible={effectivelyVisible}.\n");
         await RenderPage(page, $"aihub-cold-tab-{persistedTab}.png");
         if (!page.IsLoaded || sections.SelectedIndex != expectedTab || page.ViewModel.ActiveTabIndex != expectedTab || !effectivelyVisible ||
             expectedContent?.ActualHeight <= 0 || scroll.ViewportHeight <= 0)
@@ -439,7 +437,9 @@ internal static class ModulePageSmoke
             var group = (FrameworkElement)page.FindName("AiServicesGroup");
             var diagnostics = (FrameworkElement)page.FindName("DiagnosticsGroup");
             initialSurfaceVisible = surface.Visibility == Visibility.Visible && surface.Opacity > 0;
-            var aiSurface = (FrameworkElement)page.FindName("AiServiceSettingsSurface");
+            var aiSurface = (ContentControl)page.FindName("AiServiceSettingsSurface");
+            if (aiSurface.Content is StackPanel)
+                throw new InvalidOperationException("Pending AI configuration created the endpoint or policy editors during General navigation.");
             var themeSelector = (ComboBox)page.FindName("ThemeSelector");
             var startupToggle = (ToggleSwitch)page.FindName("StartupToggle");
             if (!initialSurfaceVisible || !surface.IsHitTestVisible || !themeSelector.IsEnabled || !startupToggle.IsEnabled ||
@@ -503,6 +503,7 @@ internal static class ModulePageSmoke
         var actualService = page.ViewModel.AiServices;
         File.AppendAllText(Report, $"General cold loaded: enabled={actualService.IsEnabled}; canToggle={actualService.CanToggle}; canEdit={actualService.CanEdit}; groupHeight={displayedHeight:F1}->{stableHeight:F1}; diagnosticsY={displayedY:F1}->{stableY:F1}; initialHeightDelta={displayedHeight - firstGroupHeight:F1}; initialPositionDelta={displayedY - firstDiagnosticsY:F1}; anyExpanded={expanded}.\n");
         if (!initialSurfaceVisible || settingsSurface.Opacity <= 0 ||
+            ((ContentControl)settingsSurface).Content is not StackPanel { Name: "AiServiceSettingsEditors" } ||
             (!failInitialLoad && (!actualService.CanToggle || actualService.IsEnabled != enabled)) ||
             expanded || displayedHeight <= 0 || Math.Abs(displayedHeight - stableHeight) > 1 || Math.Abs(displayedY - stableY) > 1)
             throw new InvalidOperationException("The AI section displayed a provisional configuration or moved after its first completed presentation.");
@@ -1066,7 +1067,7 @@ internal static class ModulePageSmoke
         {
             throw new InvalidOperationException("The page must not own an audit scheduler.");
         }
-        var history = await (Task<Kit.AIHubLib.Storage.AuditHistoryStorage>)type.GetField("_auditHistoryStorageTask", instance).GetValue(vm);
+        var history = await (Task<Kit.AIHubLib.Storage.AuditHistoryStorage>)type.GetMethod("GetAuditHistoryStorageAsync", instance).Invoke(vm, null);
         string historyPath = (string)history.GetType().GetField("_storagePath", instance).GetValue(history);
         byte[] historyBefore = File.Exists(historyPath) ? File.ReadAllBytes(historyPath) : null;
         var pending = new CancellationTokenSource();

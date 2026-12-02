@@ -104,13 +104,12 @@ namespace Kit.Settings.UI
                 CrashLog.EndSession();
                 AiHubIpcBridge.Shutdown();
             };
-            LogStartupTiming("App constructed");
-
             NativeEventWaiter.WaitForEventLoop(
                 Constants.KitRunnerTerminateSettingsEvent(), () =>
             {
                 RequestGracefulShutdown();
             });
+            LogStartupTiming("App constructed");
         }
 
         private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
@@ -274,8 +273,9 @@ namespace Kit.Settings.UI
         /// <param name="args">Details about the launch request and process.</param>
         protected override void OnLaunched(LaunchActivatedEventArgs args)
         {
+            LogStartupTiming("OnLaunched entry");
             TypographyResources.ApplyNativeTextStyles(Resources);
-            LogStartupTiming("OnLaunched");
+            LogStartupTiming("Native text styles applied");
             var cmdArgs = Environment.GetCommandLineArgs();
 
             if (cmdArgs?.Length >= RequiredArgumentsLaunchedFromRunnerQty)

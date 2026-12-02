@@ -304,6 +304,7 @@ public sealed partial class AIHubPageViewModel
 
     private void CancelAuditForNavigation()
     {
+        _pendingAuditDate = null;
         _auditRangeGeneration++;
         _auditCts?.Cancel();
         if (IsAiAnalyzing)

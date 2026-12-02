@@ -491,52 +491,98 @@ public sealed partial class AIHubPageViewModel
         OnPropertyChanged(nameof(ForwardedLabel));
     }
 
-    private void LoadRecentAudit()
+    private void EnsureInitialAuditHistory()
+    {
+        if (ActiveTabIndex == 0 && !_initialAuditHistoryRequested)
+        {
+            _initialAuditHistoryRequested = true;
+            LoadRecentAudit();
+        }
+    }
+
+    private void LoadRecentAudit() => _ = LoadAuditSelectionAsync(null);
+
+    private async Task LoadAuditSelectionAsync(DateTime? localDate)
     {
         long generation = Interlocked.Increment(ref _auditHistoryGeneration);
         var auditAtLoad = _auditCts;
         var snapshotAtLoad = _auditOverviewSnapshot;
         Task pendingWrites = _auditHistoryWriteTask;
-        Task.Run(async () =>
+        _pendingAuditDate = localDate;
+        if (_historyReadFailed)
         {
-            try
-            {
-                var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
-                var historyList = await ReadAuditHistoryAfterWritesAsync(pendingWrites, storage.LoadHistoryAsync).ConfigureAwait(false);
-                AuditHistoryStatistics statistics = AuditHistoryStatistics.From(historyList);
-                EnqueueOnUI(() =>
-                {
-                    if (generation == _auditHistoryGeneration && !IsAuditing && !IsAiAnalyzing && _auditCts == auditAtLoad && ReferenceEquals(snapshotAtLoad, _auditOverviewSnapshot))
-                    {
-                        ApplyStatistics(statistics);
-                    }
-                });
+            _isStatusOpen = false;
+            _historyReadFailed = false;
+            OnPropertyChanged(nameof(IsStatusOpen));
+            RefreshHistoryRetry();
+        }
 
-                var history = await RestoreHistoricalRiskAsync(historyList.OrderByDescending(result => result.Timestamp).FirstOrDefault()).ConfigureAwait(false);
-                EnqueueOnUI(() =>
+        bool IsCurrent() => generation == _auditHistoryGeneration && !IsAuditing && !IsAiAnalyzing
+            && _auditCts == auditAtLoad && ReferenceEquals(snapshotAtLoad, _auditOverviewSnapshot);
+
+        try
+        {
+            var storage = await GetAuditHistoryStorageAsync().ConfigureAwait(false);
+            var selection = await ReadAuditHistoryAfterWritesAsync(pendingWrites, () => storage.LoadSelectionAsync(localDate)).ConfigureAwait(false);
+            var match = await RestoreHistoricalRiskAsync(selection.Snapshot).ConfigureAwait(false);
+            EnqueueOnUI(() =>
+            {
+                if (!IsCurrent())
                 {
-                    if (generation != _auditHistoryGeneration || IsAuditing || IsAiAnalyzing || _auditCts != auditAtLoad || !ReferenceEquals(snapshotAtLoad, _auditOverviewSnapshot))
+                    return;
+                }
+
+                _pendingAuditDate = null;
+                ApplyStatistics(selection.Statistics);
+                if (match != null)
+                {
+                    ApplyHistoricalAuditDeferred(match);
+                    _auditHistoricalSelection = localDate.HasValue;
+                    RefreshAuditActions();
+                }
+                else
+                {
+                    ClearAuditSnapshot();
+                    if (localDate is { } date)
                     {
-                        return;
-                    }
-                    if (history != null)
-                    {
-                        ApplyHistoricalAuditDeferred(history);
-                        _auditHistoricalSelection = false;
+                        _auditHistoricalSelection = true;
+                        var endOfDay = date.AddDays(1).ToUniversalTime();
+                        _auditRangeAnchorUtc = endOfDay < DateTime.UtcNow ? endOfDay : DateTime.UtcNow;
+                        Set(ref _selectedAuditDate, new DateTimeOffset(date), nameof(SelectedAuditDate));
+                        SelectedAuditLabel = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                         RefreshAuditActions();
+                        ShowStatus("AIHub_AuditNoSnapshotForDateFormat".FormatLocalized(
+                            "No audit snapshot found for {0:yyyy-MM-dd}.", date), InfoBarSeverity.Informational);
                     }
                     else
                     {
-                        ClearAuditSnapshot();
+                        Set(ref _selectedAuditDate, DateTimeOffset.Now, nameof(SelectedAuditDate));
                         SelectedAuditLabel = LatestAuditLabel;
                     }
-                });
-            }
-            catch (Exception ex)
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("Failed to load AI Hub audit history", ex);
+            EnqueueOnUI(() =>
             {
-                Logger.LogError("Failed to load the most recent AI Hub audit snapshot", ex);
-            }
-        });
+                if (!IsCurrent())
+                {
+                    return;
+                }
+
+                _pendingAuditDate = null;
+
+                // Rebind the calendar to the snapshot still on screen.
+                OnPropertyChanged(nameof(SelectedAuditDate));
+                ShowStatus("AIHub_AuditHistoryReadFailed".GetLocalizedOrFallback(
+                    "Couldn’t read the saved audit history."), InfoBarSeverity.Warning);
+                _failedAuditDate = localDate;
+                _historyReadFailed = true;
+                RefreshHistoryRetry();
+            });
+        }
     }
 
     private void ApplyHistoricalAuditDeferred(AuditResult history)
@@ -664,53 +710,5 @@ public sealed partial class AIHubPageViewModel
         AuditPhase = ScanPhase.Idle;
         RebuildSections();
         RefreshCommands();
-    }
-
-    private async Task LoadAuditForDateAsync(DateTime localDate)
-    {
-        long generation = Interlocked.Increment(ref _auditHistoryGeneration);
-        var auditAtLoad = _auditCts;
-        try
-        {
-            var storage = await _auditHistoryStorageTask.ConfigureAwait(false);
-            var historyList = await ReadAuditHistoryAfterWritesAsync(_auditHistoryWriteTask, storage.LoadHistoryAsync).ConfigureAwait(false);
-            var match = historyList
-                .Where(h => h.Timestamp.ToLocalTime().Date == localDate)
-                .OrderByDescending(h => h.Timestamp)
-                .FirstOrDefault();
-            match = await RestoreHistoricalRiskAsync(match).ConfigureAwait(false);
-
-            EnqueueOnUI(() =>
-            {
-                if (generation != _auditHistoryGeneration || IsAuditing || IsAiAnalyzing || _auditCts != auditAtLoad)
-                {
-                    return;
-                }
-
-                if (match != null)
-                {
-                    ApplyHistoricalAuditDeferred(match);
-                }
-                else
-                {
-                    ClearAuditSnapshot();
-                    _auditHistoricalSelection = true;
-                    _auditRangeAnchorUtc = localDate.Date.AddDays(1).ToUniversalTime() < DateTime.UtcNow
-                        ? localDate.Date.AddDays(1).ToUniversalTime() : DateTime.UtcNow;
-                    SelectedAuditLabel = localDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                    RefreshAuditActions();
-                    ShowStatus(
-                        ResourceExtensions.FormatLocalized(
-                            "AIHub_AuditNoSnapshotForDateFormat",
-                            "No audit snapshot found for {0:yyyy-MM-dd}.",
-                            localDate),
-                        InfoBarSeverity.Informational);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError("Failed to load AI Hub audit snapshot for selected date", ex);
-        }
     }
 }

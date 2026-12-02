@@ -2536,6 +2536,12 @@
   <data name="AIHub_ConfirmCleanConfirmButton.Content" xml:space="preserve">
     <value>确认清理</value>
   </data>
+  <data name="AIHub_AuditHistoryReadFailed" xml:space="preserve">
+    <value>未能读取已保存的审计历史记录。</value>
+  </data>
+  <data name="AIHub_AuditHistoryRetry.Content" xml:space="preserve">
+    <value>重试</value>
+  </data>
   <data name="AIHub_AuditNoSnapshotForDateFormat" xml:space="preserve">
     <value>未找到 {0:yyyy-MM-dd} 的审计快照。</value>
   </data>

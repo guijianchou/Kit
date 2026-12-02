@@ -85,6 +85,26 @@ public sealed class AuditHistoryStorageTests
     }
 
     [TestMethod]
+    public async Task SaveReturnsStatisticsAfterRevisionAndRetention()
+    {
+        var storage = new AuditHistoryStorage(_directory);
+        DateTime scan = DateTime.UtcNow.AddMinutes(-1);
+        storage.SaveResult(new AuditResult { Timestamp = scan.AddDays(-3), HealthScore = 20 });
+        storage.SaveResult(new AuditResult { Timestamp = scan, HealthScore = 90 });
+        var revision = new AuditResult { Timestamp = scan, HealthScore = 60, Findings = [new() { Title = "Revised" }] };
+
+        var statistics = await storage.SaveHistoryAndGetStatisticsAsync(revision, retentionDays: 1);
+
+        Assert.AreEqual(1, statistics.AuditCount);
+        Assert.AreEqual(1, statistics.ActiveDayCount);
+        Assert.AreEqual(60d, statistics.AverageHealthScore);
+        Assert.AreEqual(1, statistics.TotalFindings);
+        Assert.AreEqual(1, statistics.LatestFindingCount);
+        Assert.AreEqual(scan, statistics.LatestAuditUtc);
+        Assert.AreEqual(60, new AuditHistoryStorage(_directory).LoadHistory().Single().HealthScore);
+    }
+
+    [TestMethod]
     public void PeriodOverviewAndCollectionLimitsSurviveHistoryReload()
     {
         var storage = new AuditHistoryStorage(_directory);
@@ -200,13 +220,74 @@ public sealed class AuditHistoryStorageTests
     }
 
     [TestMethod]
-    public void SaveDoesNotOverwriteCorruptHistory()
+    public async Task SelectionReturnsOwnedFindingsAndStatisticsForOneFileVersion()
+    {
+        var storage = new AuditHistoryStorage(_directory);
+        var otherWriter = new AuditHistoryStorage(_directory);
+        DateTime now = DateTime.UtcNow;
+        var older = new AuditResult { Timestamp = now.AddDays(-3), HealthScore = 70, Findings = [new() { Title = "Saved" }] };
+        otherWriter.SaveResult(older);
+        storage.SaveResult(new AuditResult { Timestamp = now, HealthScore = 90 });
+
+        var selection = await storage.LoadSelectionAsync(older.Timestamp.ToLocalTime().Date);
+        Assert.AreEqual(2, selection.Statistics.AuditCount);
+        Assert.AreEqual("Saved", selection.Snapshot!.Findings.Single().Title);
+        selection.Snapshot.Findings.Clear();
+        Assert.AreEqual("Saved", (await storage.LoadSelectionAsync(older.Timestamp.ToLocalTime().Date)).Snapshot!.Findings.Single().Title);
+        Assert.AreEqual(90, (await storage.LoadSelectionAsync(null)).Snapshot!.HealthScore);
+
+        older.HealthScore = 40;
+        otherWriter.SaveResult(older);
+        Assert.AreEqual(40, (await storage.LoadSelectionAsync(older.Timestamp.ToLocalTime().Date)).Snapshot!.HealthScore);
+        Assert.IsNull((await storage.LoadSelectionAsync(now.AddDays(-5).ToLocalTime().Date)).Snapshot);
+    }
+
+    [TestMethod]
+    public async Task SelectionDetectsSameSizeChangesAndRetriesAfterUnreadableHistory()
+    {
+        var storage = new AuditHistoryStorage(_directory);
+        string path = Path.Combine(_directory, "audit_history.json");
+        Assert.IsNull((await storage.LoadSelectionAsync(null)).Snapshot);
+        DateTime timestamp = DateTime.UtcNow;
+        string Json(int score) => JsonSerializer.Serialize(
+            new List<AuditResult> { new() { Timestamp = timestamp, HealthScore = score } },
+            AIHubLibJsonContext.Default.ListAuditResult);
+        File.WriteAllText(path, Json(70));
+        DateTime originalTime = File.GetLastWriteTimeUtc(path);
+        Assert.AreEqual(70, (await storage.LoadSelectionAsync(null)).Snapshot!.HealthScore);
+
+        string temporary = path + ".replacement";
+        File.WriteAllText(temporary, Json(80));
+        File.SetLastWriteTimeUtc(temporary, originalTime);
+        File.Move(temporary, path, overwrite: true);
+        Assert.AreEqual(80, (await storage.LoadSelectionAsync(null)).Snapshot!.HealthScore);
+        File.WriteAllText(path, Json(90));
+        File.SetLastWriteTimeUtc(path, originalTime);
+        Assert.AreEqual(90, (await storage.LoadSelectionAsync(null)).Snapshot!.HealthScore);
+
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Assert.ThrowsAsync<IOException>(() => storage.LoadSelectionAsync(null));
+        }
+
+        File.WriteAllText(path, "{");
+        await Assert.ThrowsExactlyAsync<JsonException>(() => storage.LoadSelectionAsync(null));
+        Assert.AreEqual("{", File.ReadAllText(path));
+        File.WriteAllText(path, Json(60));
+        Assert.AreEqual(60, (await storage.LoadSelectionAsync(null)).Snapshot!.HealthScore);
+        File.Delete(path);
+        Assert.IsNull((await storage.LoadSelectionAsync(null)).Snapshot);
+    }
+
+    [TestMethod]
+    public async Task SaveDoesNotOverwriteCorruptHistory()
     {
         const string damaged = "{ this is not json";
         string path = Path.Combine(_directory, "audit_history.json");
         File.WriteAllText(path, damaged);
         var storage = new AuditHistoryStorage(_directory);
         Assert.ThrowsExactly<JsonException>(() => storage.SaveResult(new AuditResult { Timestamp = DateTime.UtcNow }));
+        await Assert.ThrowsExactlyAsync<JsonException>(() => storage.SaveHistoryAndGetStatisticsAsync(new AuditResult { Timestamp = DateTime.UtcNow }));
         Assert.AreEqual(damaged, File.ReadAllText(path));
     }
 
@@ -222,8 +303,10 @@ public sealed class AuditHistoryStorageTests
             Timestamp = scanStart.AddTicks(index),
             HealthScore = index,
         }).ToArray();
-        await Task.WhenAll(snapshots.Select(snapshot => Task.Run(() =>
-            new AuditHistoryStorage(_directory).SaveResult(snapshot))));
+        var statistics = await Task.WhenAll(snapshots.Select(snapshot =>
+            new AuditHistoryStorage(_directory).SaveHistoryAndGetStatisticsAsync(snapshot)));
+        CollectionAssert.AreEquivalent(Enumerable.Range(1, snapshots.Length).ToArray(),
+            statistics.Select(item => item.AuditCount).ToArray(), "Each writer must report its own committed version.");
         var history = new AuditHistoryStorage(_directory).LoadHistory();
         Assert.AreEqual(32, history.Count);
         Assert.AreEqual(32, history.Select(result => result.HealthScore).Distinct().Count());

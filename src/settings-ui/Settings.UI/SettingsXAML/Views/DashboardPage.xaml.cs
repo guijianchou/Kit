@@ -3,6 +3,8 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using Kit.Settings.UI.Helpers;
 using Kit.Settings.UI.Library;
 using Kit.Settings.UI.Services;
@@ -33,16 +35,64 @@ namespace Kit.Settings.UI.Views
         /// </summary>
         public DashboardPage()
         {
+            long started = Stopwatch.GetTimestamp();
+            long loadingStarted = 0;
+            long bindingsCompleted = 0;
+            long loadedStarted = 0;
+            Loading += BeforeInitialBindings;
             InitializeComponent();
+            long xamlCompleted = Stopwatch.GetTimestamp();
+
+            // The root x:Bind handler is registered by InitializeComponent.
+            Loading += AfterInitialBindings;
             var settingsUtils = SettingsUtils.Default;
 
             ViewModel = new DashboardViewModel(
                SettingsRepository<GeneralSettings>.GetInstance(settingsUtils), ShellPage.SendDefaultIPCMessage);
+            long modelCompleted = Stopwatch.GetTimestamp();
             DataContext = ViewModel;
             settingsWindow = App.GetSettingsWindow();
 
+            Loaded += BeforeFirstLoaded;
             Loaded += Page_Loaded;
             Unloaded += Page_Unloaded;
+            long constructed = Stopwatch.GetTimestamp();
+            Loaded += ReportFirstLoad;
+
+            void BeforeInitialBindings(FrameworkElement sender, object args)
+            {
+                Loading -= BeforeInitialBindings;
+                loadingStarted = Stopwatch.GetTimestamp();
+            }
+
+            void AfterInitialBindings(FrameworkElement sender, object args)
+            {
+                Loading -= AfterInitialBindings;
+                bindingsCompleted = Stopwatch.GetTimestamp();
+            }
+
+            void BeforeFirstLoaded(object sender, RoutedEventArgs args)
+            {
+                Loaded -= BeforeFirstLoaded;
+                loadedStarted = Stopwatch.GetTimestamp();
+            }
+
+            void ReportFirstLoad(object sender, RoutedEventArgs args)
+            {
+                Loaded -= ReportFirstLoad;
+                long loaded = Stopwatch.GetTimestamp();
+                if (loadingStarted < constructed || bindingsCompleted < loadingStarted)
+                {
+                    return;
+                }
+
+                // The interval before Loaded includes layout and template bindings.
+                // Capture times on the dispatcher; formatting and file I/O can wait.
+                _ = Task.Run(() => ManagedCommon.Logger.LogInfo(FormattableString.Invariant(
+                    $"DASHBOARD_LOADING: xamlMs={Ms(started, xamlCompleted):F1}; viewModelMs={Ms(xamlCompleted, modelCompleted):F1}; setupMs={Ms(modelCompleted, constructed):F1}; beforeLoadingMs={Ms(constructed, loadingStarted):F1}; rootBindingsMs={Ms(loadingStarted, bindingsCompleted):F1}; afterBindingsToLoadedMs={Ms(bindingsCompleted, loadedStarted):F1}; loadedHandlerMs={Ms(loadedStarted, loaded):F1}; totalMs={Ms(started, loaded):F1}")));
+            }
+
+            static double Ms(long from, long to) => Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
         }
 
         private void Page_Loaded(object sender, RoutedEventArgs e)

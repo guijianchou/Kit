@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using Kit.Settings.UI.Library;
@@ -19,6 +20,55 @@ namespace ViewModelTests;
 [TestClass]
 public class GeneralBackupCommands
 {
+    [TestMethod]
+    public async Task LateRefreshFromPreviousDirectoryCannotReplaceTheDisplayedBackup()
+    {
+        using var viewModel = new BackupViewModel(() => Task.FromResult("second"));
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseFirst = new ManualResetEventSlim();
+        var dates = new List<string>();
+        viewModel.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(GeneralViewModel.LastSettingsBackupDate))
+            {
+                dates.Add(viewModel.LastSettingsBackupFileName);
+            }
+        };
+        int reads = 0;
+        BackupStatusSnapshot Read(string directory)
+        {
+            Interlocked.Increment(ref reads);
+            if (directory == "original-location")
+            {
+                firstStarted.TrySetResult();
+                if (!releaseFirst.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    throw new TimeoutException("Refresh was never released.");
+                }
+            }
+
+            return new(directory + ".ptb", true, directory, "2026-12-01T12:00:00Z", false, false, true, DateTime.UtcNow);
+        }
+
+        Task old = viewModel.RefreshBackupStatusAsync(read: Read);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        viewModel.SettingsBackupAndRestoreDir = "second";
+        Task current = viewModel.RefreshBackupStatusAsync(read: Read);
+        releaseFirst.Set();
+        await Task.WhenAll(old, current);
+
+        Assert.AreEqual("second.ptb", viewModel.LastSettingsBackupFileName);
+        Assert.AreEqual("second", viewModel.LastSettingsBackupSource);
+        Assert.AreEqual("second.ptb", dates.Single());
+        viewModel.NotifyAllBackupAndRestoreProperties();
+        Assert.AreEqual("second.ptb", viewModel.LastSettingsBackupFileName);
+        Assert.AreEqual(2, reads);
+
+        await viewModel.RefreshBackupStatusAsync(read: _ => throw new IOException("Synthetic transient read failure."));
+        Assert.AreEqual("second.ptb", viewModel.LastSettingsBackupFileName);
+        Assert.AreEqual("General_SettingsBackupAndRestore_CurrentSettingsUnknown", viewModel.CurrentSettingMatchText);
+    }
+
     [TestMethod]
     public async Task PendingPickerBlocksDuplicatePickerBackupAndRestoreUntilTheLocationSettles()
     {

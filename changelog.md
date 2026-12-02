@@ -10,6 +10,10 @@
 - **WinGet status:** keep service readiness separate from package-operation progress. Checking, downloading and installing retain the Ready badge while the operation area shows progress and cancellation.
 - **AI completion:** grant a single bounded cleanup allowance after successful native completion near the route deadline; retain caller cancellation, task deadlines, result validation and process cleanup. Record native completion, exit, pipe drain, validation and cleanup timings.
 - **Diagnostics:** read active product logs with shared handles, continue after individual read failures, and summarize first/repeat navigation and loading stages. Export bounded exception counts in the background with sampled business frames; keep request content and credentials out of the diagnostics archive.
+- General settings now creates AI editors after their configuration loads and reveals them once their layout settles. A single background read supplies the backup filename, source, date and comparison status.
+- AI Hub reads audit history on the first visit to the audit tab and reuses parsed history across date selections while the file is unchanged. A failed read preserves the report, findings and statistics and offers a retry for the requested date. Saving a scan calculates statistics directly from the records retained by that save.
+- WinGet polls every five seconds while connected and idle and every second during active operations or recovery. Returning to the page or receiving a command acknowledgement triggers an immediate status read.
+- Settings logs now separate shell XAML initialization, Home construction and binding, and LightSwitch configuration and XAML loading during the first visit.
 
 ### 3.8.2 (2026-11-30)
 
@@ -1105,6 +1109,10 @@ Consolidates the changes developed in 3.6.4–3.6.8 since the 3.6.3 release.
 - **WinGet 状态：**服务就绪状态与软件操作进度分离；检查、下载和安装期间顶部保持“就绪”，操作区域继续显示进度和取消入口。
 - **AI 完成收尾：**原生请求在路由截止前成功完成时，提供一次有上限的收尾宽限；保留用户取消、任务总期限、结果校验与进程清理。补充完成、退出、管道排空、校验和清理耗时。
 - **诊断：**共享读取运行中的产品日志，单文件读取失败不再终止汇总，并统计首次/再次导航和加载阶段。异常计数改为后台有界导出，保留少量业务调用帧；诊断归档排除请求内容和凭据。
+- 常规设置在 AI 配置就绪后创建编辑控件，待布局稳定再显示。备份文件名、来源、时间和设置比较结果共用一次后台读取。
+- AI Hub 首次进入审计标签时读取历史。历史文件未变更时，切换日期可复用已解析的记录。读取失败时保留报告、发现项和统计，并允许重试原选日期。保存扫描后直接用本次保留的记录计算统计。
+- WinGet 在已连接且空闲时每五秒读取一次状态，执行操作或恢复期间每秒读取一次。返回页面或收到命令确认后立即刷新。
+- 设置日志细分了主窗口导航界面的 XAML 初始化、Home 的构造与绑定，以及首次打开 LightSwitch 时的配置读取和 XAML 加载耗时。
 
 ### 3.8.2（2026-11-30）
 

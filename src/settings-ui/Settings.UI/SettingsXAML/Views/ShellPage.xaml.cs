@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO.Abstractions;
 using System.Linq;
 using System.Text.Json;
@@ -111,9 +112,12 @@ namespace Kit.Settings.UI.Views
         /// </summary>
         public ShellPage()
         {
+            long xamlStarted = Stopwatch.GetTimestamp();
             InitializeComponent();
+            var xamlDuration = Stopwatch.GetElapsedTime(xamlStarted);
             Unloaded += ShellPage_AiUsageUnloaded;
             App.LogStartupTiming("ShellPage: InitializeComponent completed");
+            _ = Task.Run(() => Logger.LogInfo(FormattableString.Invariant($"SHELL_LOADING: xamlMs={xamlDuration.TotalMilliseconds:F1}")));
             NavHelper.SetNavigateTo(DashboardNavigationItem, typeof(DashboardPage));
             NavHelper.SetNavigateTo(GeneralNavigationItem, typeof(GeneralPage));
             NavHelper.SetNavigateTo(AwakeNavigationItem, typeof(AwakePage));

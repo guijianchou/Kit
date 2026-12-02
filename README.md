@@ -6,7 +6,7 @@ Kit is a Windows 11 utility collection based on [Microsoft PowerToys](https://gi
 
 Current source version: **3.8.3**, defined in [src/Version.props](src/Version.props). Kit uses separate configuration, window identity and backup paths to distinguish it from official PowerToys installations. Upstream automatic update and telemetry flows are excluded.
 
-**3.8.3** follows up on real-machine loading logs: AI Hub defers unopened content and waits for idle input before warming unused tabs; UDPtest presents retained rows before applying background measurements. WinGet keeps readiness separate from update progress. Native AI completion receives bounded cleanup time, and shared log snapshots make startup and navigation diagnostics more reliable. See the [release notes](changelog.md).
+**3.8.3** keeps General settings usable while AI configuration loads and reads backup status in the background. AI Hub loads audit history on the first visit to the audit tab, keeps the displayed report available if a read fails, and warms unused tabs when input is idle. UDPtest shows retained rows before applying background measurements. WinGet shows service readiness alongside update progress and refreshes status immediately on return. Native AI requests get bounded cleanup time after completion. Shared log snapshots now include startup, navigation and first-load timings for Home and LightSwitch. [Release notes](changelog.md)
 
 [Overview](#1-overview) · [Framework](#2-framework) · [Plugins](#3-plugins) · [Build and Release](#4-build-and-release) · [Data and Logs](#5-data-and-logs) · [Development](#6-development-and-extension)
 

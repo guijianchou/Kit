@@ -44,6 +44,7 @@ namespace Kit.Settings.UI.ViewModels
 
         private readonly Action _applyAppearance;
         private readonly Action<string> _applyLanguage;
+        private readonly SemaphoreSlim _backupStatusRefreshGate = new(1, 1);
 
         private AiHubViewModel _aiServices;
 
@@ -85,6 +86,9 @@ namespace Kit.Settings.UI.ViewModels
         private bool _updateStateDisposed;
         private bool _deferredStartupMaintenanceQueued;
         private bool _backupRestoreOperationInProgress;
+        private int _backupStatusRequest;
+        private BackupStatusSnapshot _backupStatus;
+        private bool _backupStatusReadFailed;
         private int _manualUpdateCheckRequestId;
         private DateTime? _manualUpdateCheckBaselineLastChecked;
 
@@ -659,6 +663,9 @@ namespace Kit.Settings.UI.ViewModels
                 if (settingsBackupAndRestoreUtils.GetSettingsBackupAndRestoreDir() != value)
                 {
                     SettingsBackupAndRestoreUtils.SetRegSettingsBackupAndRestoreItem("SettingsBackupAndRestoreDir", value);
+                    Interlocked.Increment(ref _backupStatusRequest);
+                    _backupStatus = null;
+                    _backupStatusReadFailed = false;
                     NotifyPropertyChanged();
                 }
             }
@@ -795,38 +802,21 @@ namespace Kit.Settings.UI.ViewModels
         {
             get
             {
-                try
+                if (_backupStatus?.HasManifest != true)
                 {
-                    var manifest = settingsBackupAndRestoreUtils.GetLatestSettingsBackupManifest();
-                    if (manifest != null)
-                    {
-                        if (manifest["CreateDateTime"] != null)
-                        {
-                            if (DateTime.TryParse(manifest["CreateDateTime"].ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var theDateTime))
-                            {
-                                return theDateTime.ToString("G", CultureInfo.CurrentCulture);
-                            }
-                            else
-                            {
-                                Logger.LogError("Failed to parse time from backup");
-                                return GetResourceString("General_SettingsBackupAndRestore_FailedToParseTime");
-                            }
-                        }
-                        else
-                        {
-                            return GetResourceString("General_SettingsBackupAndRestore_UnknownBackupTime");
-                        }
-                    }
-                    else
-                    {
-                        return GetResourceString("General_SettingsBackupAndRestore_NoBackupFound");
-                    }
+                    return GetResourceString(_backupStatus == null || _backupStatusReadFailed
+                        ? "General_SettingsBackupAndRestore_UnknownBackupTime"
+                        : "General_SettingsBackupAndRestore_NoBackupFound");
                 }
-                catch (Exception e)
+
+                if (_backupStatus.CreateDateTime == null)
                 {
-                    Logger.LogError("Error getting LastSettingsBackupDate", e);
                     return GetResourceString("General_SettingsBackupAndRestore_UnknownBackupTime");
                 }
+
+                return DateTime.TryParse(_backupStatus.CreateDateTime, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date)
+                    ? date.ToString("G", CultureInfo.CurrentCulture)
+                    : GetResourceString("General_SettingsBackupAndRestore_FailedToParseTime");
             }
         }
 
@@ -834,54 +824,24 @@ namespace Kit.Settings.UI.ViewModels
         {
             get
             {
-                try
+                if (_backupStatusReadFailed)
                 {
-                    var results = settingsBackupAndRestoreUtils.GetLastBackupSettingsResults();
-
-                    var resultText = string.Empty;
-
-                    if (!results.LastRan.HasValue)
-                    {
-                        // not ran since started.
-                        return GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsNoChecked"); // "Current Settings Unknown";
-                    }
-                    else
-                    {
-                        if (results.Success)
-                        {
-                            if (results.LastBackupExists)
-                            {
-                                // if true, it means a backup would have been made
-                                resultText = GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsDiffer"); // "Current Settings Differ";
-                            }
-                            else
-                            {
-                                // would have done the backup, but there also was not an existing one there.
-                                resultText = GetResourceString("General_SettingsBackupAndRestore_NoBackupFound");
-                            }
-                        }
-                        else
-                        {
-                            if (results.HadError)
-                            {
-                                // if false and error we don't really know
-                                resultText = GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsUnknown"); // "Current Settings Unknown";
-                            }
-                            else
-                            {
-                                // if false, it means a backup would not have been needed/made
-                                resultText = GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsMatch"); // "Current Settings Match";
-                            }
-                        }
-
-                        return $"{resultText} {GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsStatusAt")} {results.LastRan.Value.ToLocalTime().ToString("G", CultureInfo.CurrentCulture)}";
-                    }
+                    return GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsUnknown");
                 }
-                catch (Exception e)
+
+                if (_backupStatus == null)
                 {
-                    Logger.LogError("Error getting CurrentSettingMatchText", e);
-                    return string.Empty;
+                    return GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsNoChecked");
                 }
+
+                string statusKey = (_backupStatus.Success, _backupStatus.LastBackupExists, _backupStatus.HadError) switch
+                {
+                    (true, true, _) => "General_SettingsBackupAndRestore_CurrentSettingsDiffer",
+                    (true, false, _) => "General_SettingsBackupAndRestore_NoBackupFound",
+                    (false, _, true) => "General_SettingsBackupAndRestore_CurrentSettingsUnknown",
+                    _ => "General_SettingsBackupAndRestore_CurrentSettingsMatch",
+                };
+                return $"{GetResourceString(statusKey)} {GetResourceString("General_SettingsBackupAndRestore_CurrentSettingsStatusAt")} {_backupStatus.CheckedUtc.ToLocalTime().ToString("G", CultureInfo.CurrentCulture)}";
             }
         }
 
@@ -889,56 +849,28 @@ namespace Kit.Settings.UI.ViewModels
         {
             get
             {
-                try
+                if (_backupStatus?.HasManifest != true)
                 {
-                    var manifest = settingsBackupAndRestoreUtils.GetLatestSettingsBackupManifest();
-                    if (manifest != null)
-                    {
-                        if (manifest["BackupSource"] != null)
-                        {
-                            if (manifest["BackupSource"].ToString().Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                return GetResourceString("General_SettingsBackupAndRestore_ThisMachine");
-                            }
-                            else
-                            {
-                                return manifest["BackupSource"].ToString();
-                            }
-                        }
-                        else
-                        {
-                            return GetResourceString("General_SettingsBackupAndRestore_UnknownBackupSource");
-                        }
-                    }
-                    else
-                    {
-                        return GetResourceString("General_SettingsBackupAndRestore_NoBackupFound");
-                    }
+                    return GetResourceString(_backupStatus == null || _backupStatusReadFailed
+                        ? "General_SettingsBackupAndRestore_UnknownBackupSource"
+                        : "General_SettingsBackupAndRestore_NoBackupFound");
                 }
-                catch (Exception e)
+
+                string source = _backupStatus.BackupSource;
+                if (source == null)
                 {
-                    Logger.LogError("Error getting LastSettingsBackupSource", e);
                     return GetResourceString("General_SettingsBackupAndRestore_UnknownBackupSource");
                 }
+
+                return source.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+                    ? GetResourceString("General_SettingsBackupAndRestore_ThisMachine")
+                    : source;
             }
         }
 
-        public string LastSettingsBackupFileName
-        {
-            get
-            {
-                try
-                {
-                    var fileName = settingsBackupAndRestoreUtils.GetLatestBackupFileName();
-                    return !string.IsNullOrEmpty(fileName) ? fileName : GetResourceString("General_SettingsBackupAndRestore_NoBackupFound");
-                }
-                catch (Exception e)
-                {
-                    Logger.LogError("Error getting LastSettingsBackupFileName", e);
-                    return string.Empty;
-                }
-            }
-        }
+        public string LastSettingsBackupFileName => _backupStatus?.FileName ?? (_backupStatus == null || _backupStatusReadFailed
+            ? string.Empty
+            : GetResourceString("General_SettingsBackupAndRestore_NoBackupFound"));
 
         public UpdatingSettings.UpdatingState PowerToysUpdatingState
         {
@@ -1260,7 +1192,7 @@ namespace Kit.Settings.UI.ViewModels
 
         private void RefreshBackupStatusEventHandlerClick()
         {
-            DoBackupAndRestoreDryRun(0);
+            DoBackupAndRestoreDryRun?.Invoke(0);
         }
 
         /// <summary>
@@ -1296,8 +1228,6 @@ namespace Kit.Settings.UI.ViewModels
         /// </summary>
         protected virtual async Task BackupConfigsClickAsync()
         {
-            string settingsBackupAndRestoreDir = SettingsBackupAndRestoreDir;
-
             var results = await Task.Run(SettingsUtils.BackupSettings);
 
             _settingsBackupRestoreMessageVisible = true;
@@ -1305,13 +1235,68 @@ namespace Kit.Settings.UI.ViewModels
             _settingsBackupMessage = GetResourceString(results.Message) + results.OptionalMessage;
 
             // now we do a dry run to get the results for "setting match"
-            var settingsUtils = SettingsUtils.Default;
-            var appBasePath = Path.GetDirectoryName(settingsUtils.GetSettingsFilePath());
-            await Task.Run(() => settingsBackupAndRestoreUtils.BackupSettings(appBasePath, settingsBackupAndRestoreDir, true));
+            await RefreshBackupStatusAsync();
 
             NotifyAllBackupAndRestoreProperties();
 
             HideBackupAndRestoreMessageAreaAction();
+        }
+
+        internal async Task RefreshBackupStatusAsync(int delayMs = 0, Func<string, BackupStatusSnapshot> read = null)
+        {
+            int request = Interlocked.Increment(ref _backupStatusRequest);
+            if (delayMs > 0)
+            {
+                await Task.Delay(delayMs).ConfigureAwait(false);
+            }
+
+            await _backupStatusRefreshGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (request != Volatile.Read(ref _backupStatusRequest))
+                {
+                    return;
+                }
+
+                read ??= location => settingsBackupAndRestoreUtils.ReadBackupStatus(Path.GetDirectoryName(SettingsUtils.Default.GetSettingsFilePath()), location);
+                var snapshot = await Task.Run(() => read(SettingsBackupAndRestoreDir)).ConfigureAwait(false);
+                Publish(snapshot);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Could not refresh the settings backup status.", ex);
+                Publish(null);
+            }
+            finally
+            {
+                _backupStatusRefreshGate.Release();
+            }
+
+            void Publish(BackupStatusSnapshot snapshot)
+            {
+                void Apply()
+                {
+                    if (request == Volatile.Read(ref _backupStatusRequest) && !_updateStateDisposed)
+                    {
+                        _backupStatusReadFailed = snapshot == null;
+                        if (snapshot != null)
+                        {
+                            _backupStatus = snapshot;
+                        }
+
+                        NotifyAllBackupAndRestoreProperties();
+                    }
+                }
+
+                if (_dispatcherQueue == null || _dispatcherQueue.HasThreadAccess)
+                {
+                    Apply();
+                }
+                else
+                {
+                    _dispatcherQueue.TryEnqueue(Apply);
+                }
+            }
         }
 
         public void NotifyAllBackupAndRestoreProperties()
@@ -1871,6 +1856,7 @@ namespace Kit.Settings.UI.ViewModels
             }
 
             _updateStateDisposed = true;
+            Interlocked.Increment(ref _backupStatusRequest);
             _updateStateSubscription?.Dispose();
             _updateStateSubscription = null;
             AiHubViewModel.ReleaseShared(_aiServices);

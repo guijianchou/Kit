@@ -662,7 +662,13 @@
                     <StackPanel x:Name="AiHubTabContent" MaxWidth="1000" HorizontalAlignment="Stretch" Spacing="16">
                         <InfoBar IsOpen="{x:Bind ViewModel.IsStatusOpen, Mode=TwoWay}" IsClosable="True" Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
                                  Visibility="{x:Bind ViewModel.IsStatusOpen, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"
-                                 Severity="{x:Bind ViewModel.StatusSeverity, Mode=OneWay}" AutomationProperties.LiveSetting="Assertive" />
+                                 Severity="{x:Bind ViewModel.StatusSeverity, Mode=OneWay}" AutomationProperties.LiveSetting="Assertive">
+                            <InfoBar.ActionButton>
+                                <Button x:Uid="AIHub_AuditHistoryRetry" services:RuntimeLocalization.Uid="AIHub_AuditHistoryRetry"
+                                        Command="{x:Bind ViewModel.RetryAuditHistoryCommand}"
+                                        Visibility="{x:Bind ViewModel.CanRetryAuditHistory, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            </InfoBar.ActionButton>
+                        </InfoBar>
 
                         <!-- TAB 0: SECURITY AUDIT -->
                         <UserControl x:Name="AuditPanel" x:Load="False" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">

@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Abstractions;
@@ -39,6 +40,7 @@ namespace Kit.Settings.UI.Views
         private readonly IFileSystemWatcher fileSystemWatcher;
         private readonly DispatcherQueue dispatcherQueue;
         private readonly MainWindow settingsWindow;
+        private (long Started, long ConfigurationReady, double ReloadMs, long ViewModelReady, long XamlReady)? firstLoad;
         private bool suppressViewModelUpdates;
         private bool disposed;
         private string locationErrorResourceKey;
@@ -47,6 +49,7 @@ namespace Kit.Settings.UI.Views
 
         public LightSwitchPage()
         {
+            long started = Stopwatch.GetTimestamp();
             this.settingsUtils = SettingsUtils.Default;
             this.sendConfigMsg = ShellPage.SendDefaultIPCMessage;
 
@@ -60,6 +63,7 @@ namespace Kit.Settings.UI.Views
             var initialization = InitializeSettings(
                 this.fileSystem, settingsPath, this.moduleSettingsRepository, OnSettingsChanged);
             this.fileSystemWatcher = initialization.Watcher;
+            long configurationReady = Stopwatch.GetTimestamp();
 
             // Pass them into the ViewModel
             this.ViewModel = new LightSwitchViewModel(this.generalSettingsRepository, initialization.Settings, ShellPage.SendDefaultIPCMessage);
@@ -69,9 +73,10 @@ namespace Kit.Settings.UI.Views
 
             DataContext = this.ViewModel;
 
+            long viewModelReady = Stopwatch.GetTimestamp();
             this.InitializeComponent();
+            this.firstLoad = (started, configurationReady, initialization.ReloadMs, viewModelReady, Stopwatch.GetTimestamp());
             Loaded += LightSwitchPage_Loaded;
-            Loaded += (s, e) => this.ViewModel.OnPageLoaded();
             this.settingsWindow = App.GetSettingsWindow();
             this.settingsWindow.Closed += OnSettingsWindowClosed;
         }
@@ -110,7 +115,7 @@ namespace Kit.Settings.UI.Views
             }
         }
 
-        internal static (IFileSystemWatcher Watcher, LightSwitchSettings Settings) InitializeSettings(
+        internal static (IFileSystemWatcher Watcher, LightSwitchSettings Settings, double ReloadMs) InitializeSettings(
             IFileSystem fileSystem,
             string settingsPath,
             ISettingsRepository<LightSwitchSettings> settingsRepository,
@@ -121,10 +126,12 @@ namespace Kit.Settings.UI.Views
             var watcher = CreateSettingsWatcher(fileSystem, settingsPath, onChanged);
             try
             {
+                long reloadStarted = Stopwatch.GetTimestamp();
                 settingsRepository.ReloadSettings();
 
                 // Preserve the repository's cached/default fallback if reading fails.
-                return (watcher, settingsRepository.SettingsConfig);
+                var settings = settingsRepository.SettingsConfig;
+                return (watcher, settings, Stopwatch.GetElapsedTime(reloadStarted).TotalMilliseconds);
             }
             catch
             {
@@ -152,6 +159,7 @@ namespace Kit.Settings.UI.Views
 
         private void LightSwitchPage_Loaded(object sender, RoutedEventArgs e)
         {
+            long loadedStarted = Stopwatch.GetTimestamp();
             if (this.ViewModel.SearchLocations.Count == 0)
             {
                 foreach (var city in SearchLocationLoader.GetAll())
@@ -161,6 +169,20 @@ namespace Kit.Settings.UI.Views
             }
 
             this.ViewModel.InitializeScheduleMode();
+            this.ViewModel.OnPageLoaded();
+
+            if (this.firstLoad is { } load)
+            {
+                this.firstLoad = null;
+                long finished = Stopwatch.GetTimestamp();
+
+                // Capture timestamps on the UI thread, then format and write once per page instance.
+                _ = Task.Run(() => Logger.LogInfo(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"LIGHTSWITCH_LOADING: stage=first-loaded; configurationMs={Ms(load.Started, load.ConfigurationReady):F1}; reloadWithinConfigurationMs={load.ReloadMs:F1}; viewModelMs={Ms(load.ConfigurationReady, load.ViewModelReady):F1}; xamlMs={Ms(load.ViewModelReady, load.XamlReady):F1}; xamlToLoadedHandlerMs={Ms(load.XamlReady, loadedStarted):F1}; loadedHandlerMs={Ms(loadedStarted, finished):F1}; totalMs={Ms(load.Started, finished):F1}")));
+            }
+
+            static double Ms(long start, long end) => Stopwatch.GetElapsedTime(start, end).TotalMilliseconds;
         }
 
         private async void GetGeoLocation_Click(object sender, RoutedEventArgs e)

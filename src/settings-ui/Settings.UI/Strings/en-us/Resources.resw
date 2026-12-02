@@ -2881,6 +2881,12 @@
   <data name="AIHub_ConfirmCleanConfirmButton.Content" xml:space="preserve">
     <value>Confirm Clean</value>
   </data>
+  <data name="AIHub_AuditHistoryReadFailed" xml:space="preserve">
+    <value>Couldn’t read the saved audit history.</value>
+  </data>
+  <data name="AIHub_AuditHistoryRetry.Content" xml:space="preserve">
+    <value>Retry</value>
+  </data>
   <data name="AIHub_AuditNoSnapshotForDateFormat" xml:space="preserve">
     <value>No audit snapshot found for {0:yyyy-MM-dd}.</value>
   </data>

@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using Kit.Settings.UI.Helpers;
 using Kit.Settings.UI.Library;
@@ -29,6 +30,7 @@ namespace Kit.Settings.UI.Views
         private bool _aiSettingsPresented;
         private bool _aiPresentationQueued;
         private bool _waitingForAiRender;
+        private double _lastAiEditorHeight;
         private string _pendingExternalSection;
 
         /// <summary>
@@ -129,7 +131,7 @@ namespace Kit.Settings.UI.Views
                         return;
                     }
 
-                    if (ViewModel.AiServices.CanToggle)
+                    if (_aiSettingsPresented && ViewModel.AiServices.CanToggle)
                     {
                         ApplyStoredApiKeys();
                     }
@@ -166,7 +168,21 @@ namespace Kit.Settings.UI.Views
                     return;
                 }
 
+                if (AiServiceSettingsEditors == null)
+                {
+                    long started = Stopwatch.GetTimestamp();
+                    FindName(nameof(AiServiceSettingsEditors));
+                    var elapsed = Stopwatch.GetElapsedTime(started);
+                    _ = Task.Run(() => Logger.LogInfo($"GENERAL_LOADING: stage=ai-editors-created; elapsedMs={elapsed.TotalMilliseconds:F1}"));
+                }
+
+                if (ViewModel.AiServices.CanToggle)
+                {
+                    ApplyStoredApiKeys();
+                }
+
                 AiServiceSettingsSurface.IsEnabled = true;
+                _lastAiEditorHeight = -1;
                 _waitingForAiRender = true;
                 CompositionTarget.Rendering += OnAiSettingsRendering;
             });
@@ -174,14 +190,22 @@ namespace Kit.Settings.UI.Views
 
         private void OnAiSettingsRendering(object sender, object args)
         {
-            CancelAiSettingsRendering();
             if (!IsLoaded)
             {
+                CancelAiSettingsRendering();
                 return;
             }
 
-            // The binding changes and enabled state share the next render pass;
-            // never force repeated whole-page measure passes from Rendering.
+            // Loaded templates can remeasure after their first frame (for example
+            // when localized text gets its configured font). Wait for a stable size.
+            var height = AiServiceSettingsEditors.ActualHeight;
+            if (_lastAiEditorHeight != height)
+            {
+                _lastAiEditorHeight = height;
+                return;
+            }
+
+            CancelAiSettingsRendering();
             _aiSettingsPresented = true;
             AiServiceSettingsSurface.Opacity = 1;
             AiServiceSettingsSurface.IsHitTestVisible = true;
@@ -298,20 +322,7 @@ namespace Kit.Settings.UI.Views
 
         private void RefreshBackupRestoreStatus(int delayMs = 0)
         {
-            _ = Task.Run(async () =>
-            {
-                if (delayMs > 0)
-                {
-                    await Task.Delay(delayMs).ConfigureAwait(false);
-                }
-
-                var settingsBackupAndRestoreUtils = SettingsBackupAndRestoreUtils.Instance;
-                _ = settingsBackupAndRestoreUtils.DryRunBackup();
-                this.DispatcherQueue.TryEnqueue(() =>
-                {
-                    ViewModel.NotifyAllBackupAndRestoreProperties();
-                });
-            });
+            _ = ViewModel.RefreshBackupStatusAsync(delayMs);
         }
 
         private void UpdateBackupAndRestoreStatusText(object sender, RoutedEventArgs e)
@@ -334,8 +345,11 @@ namespace Kit.Settings.UI.Views
             var loader = ResourceLoaderInstance.ResourceLoader;
             UnsavedEndpointsTitle = loader.GetString("AiHub_UnsavedEndpointsCard/Header");
             UnsavedEndpointsMessage = loader.GetString("AiHub_UnsavedEndpointsCard/Description");
-            AiUnsavedEndpointsCard.Title = UnsavedEndpointsTitle;
-            AiUnsavedEndpointsCard.Message = UnsavedEndpointsMessage;
+            if (AiUnsavedEndpointsCard != null)
+            {
+                AiUnsavedEndpointsCard.Title = UnsavedEndpointsTitle;
+                AiUnsavedEndpointsCard.Message = UnsavedEndpointsMessage;
+            }
         }
 
         private void FontSizeSelector_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)

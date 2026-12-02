@@ -7,7 +7,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using Kit.AIHubLib.Services;
 using Kit.Settings.UI;
+using Kit.Settings.UI.Library;
 using Kit.Settings.UI.Services;
+using Kit.Settings.UI.ViewModels;
 using Kit.Settings.UI.Views;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -204,6 +206,70 @@ internal static partial class AiHubUxSmoke
         Require(!Field<Lazy<CacheCleanupService>>(vm, "_cacheCleanupService").IsValueCreated,
             "Tab warmup and optimization history must never construct the filesystem scanner.");
         Log("AIHub first unvisited tab yields to input; warm tabs and sidebar retain controls, findings and drafts; preview parses only when shown PASS");
+        if (!LoadingBaseline) await CheckDeferredAuditReadAndRetry(page, historyPath);
+    }
+
+    private static async Task CheckDeferredAuditReadAndRetry(AIHubPage page, string historyPath)
+    {
+        var general = SettingsRepository<GeneralSettings>.GetInstance(SettingsUtils.Default);
+        var module = SettingsRepository<AIHubSettings>.GetInstance(SettingsUtils.Default);
+        int previousTab = module.SettingsConfig.Properties.ActiveTabIndex.Value;
+        try
+        {
+            module.SettingsConfig.Properties.ActiveTabIndex.Value = 1;
+            using var cold = new AIHubPageViewModel(general, module, _ => 0);
+            await (Task)typeof(AIHubPageViewModel).GetProperty("Initialization", PrivateInstance).GetValue(cold);
+            await NextRendering();
+            Require(cold.ActiveTabIndex == 1 && Field<object>(cold, "_auditHistoryStorageTask") == null,
+                "Starting on system optimization must leave audit storage unopened.");
+            cold.ActiveTabIndex = 0;
+            await WaitUntil(() => cold.AllIssues.Count == 120);
+            long generation = Field<long>(cold, "_auditHistoryGeneration");
+            cold.ActiveTabIndex = 1;
+            cold.ActiveTabIndex = 0;
+            Require(Field<long>(cold, "_auditHistoryGeneration") == generation, "Returning to the audit tab must reuse the restored audit.");
+        }
+        finally { module.SettingsConfig.Properties.ActiveTabIndex.Value = previousTab; }
+
+        var vm = page.ViewModel;
+        vm.ActiveTabIndex = 0;
+        var goodBytes = await File.ReadAllBytesAsync(historyPath);
+        var lastDate = vm.SelectedAuditDate.Value;
+        DateTimeOffset requested = lastDate.AddDays(-2);
+        var findings = vm.AllIssues.ToArray();
+        string label = vm.SelectedAuditLabel, report = vm.AiReportSummaryText, stats = vm.ActivityScansText;
+        bool wasEnabled = general.SettingsConfig.Enabled.AiHub;
+        bool CanRetry() => (bool)typeof(AIHubPageViewModel).GetProperty("CanRetryAuditHistory").GetValue(vm);
+        var retry = (System.Windows.Input.ICommand)typeof(AIHubPageViewModel).GetProperty("RetryAuditHistoryCommand").GetValue(vm);
+        var button = (DropDownButton)page.FindName("AuditHistoryDropDown");
+        var popup = (Flyout)button.Flyout;
+        try
+        {
+            general.SettingsConfig.Enabled.AiHub = true;
+            vm.RefreshEnabledState();
+            await OpenHistoryPopup(button, popup);
+            var calendar = ((StackPanel)popup.Content).Children.OfType<CalendarDatePicker>().Single();
+            await File.WriteAllTextAsync(historyPath, "{");
+            calendar.Date = requested;
+            await WaitUntil(CanRetry);
+            Require(vm.SelectedAuditDate == lastDate && calendar.Date?.Date == lastDate.Date && vm.SelectedAuditLabel == label
+                && findings.SequenceEqual(vm.AllIssues) && vm.HasAiReport && vm.AiReportSummaryText == report && vm.ActivityScansText == stats,
+                "A failed date selection must preserve the displayed date, report, statistics and findings.");
+            Require(vm.IsStatusOpen && vm.StatusSeverity == InfoBarSeverity.Warning && retry.CanExecute(null),
+                "A failed read must show a retryable warning.");
+            await File.WriteAllBytesAsync(historyPath, goodBytes);
+            retry.Execute(null);
+            await WaitUntil(() => vm.SelectedAuditDate?.Date == requested.Date && calendar.Date?.Date == requested.Date);
+            Require(vm.AllIssues.Count == 120 && !CanRetry(), "Retry must load the date whose read failed.");
+        }
+        finally
+        {
+            popup.Hide();
+            general.SettingsConfig.Enabled.AiHub = wasEnabled;
+            vm.RefreshEnabledState();
+            await File.WriteAllBytesAsync(historyPath, goodBytes);
+        }
+        Log("AIHub persisted optimization skips audit history; first audit restores once; corrupt date read preserves report and calendar, retry loads the requested date PASS");
     }
 
     private static FrameworkElement Tab(AIHubPage page, int index) =>
@@ -215,13 +281,14 @@ internal static partial class AiHubUxSmoke
         var flyout = (Flyout)button.Flyout;
         var selectedDate = page.ViewModel.SelectedAuditDate;
         long generation = Field<long>(page.ViewModel, "_auditHistoryGeneration");
+        var general = SettingsRepository<GeneralSettings>.GetInstance(SettingsUtils.Default);
+        bool wasEnabled = general.SettingsConfig.Enabled.AiHub;
         Require(Field<object>(page, "AuditHistoryContent") == null, "The history popup must start without a calendar subtree.");
         try
         {
-            // Open the native popup, exercising Flyout.Opening and XAML namescope
-            // realization. The module stays disabled; no history action is invoked.
-            flyout.ShowAt(button);
-            await WaitUntil(() => flyout.Content is FrameworkElement { IsLoaded: true });
+            general.SettingsConfig.Enabled.AiHub = true;
+            page.ViewModel.RefreshEnabledState();
+            await OpenHistoryPopup(button, flyout);
             var content = (StackPanel)flyout.Content;
             var calendar = content.Children.OfType<CalendarDatePicker>().Single();
             Require(ReferenceEquals(content, Field<FrameworkElement>(page, "AuditHistoryContent")) && calendar.IsLoaded,
@@ -230,17 +297,58 @@ internal static partial class AiHubUxSmoke
                 "The deferred calendar must show the selected history date and its current upper bound.");
             Require(page.ViewModel.SelectedAuditDate == selectedDate && Field<long>(page.ViewModel, "_auditHistoryGeneration") == generation,
                 "Opening history must not change the selected date or initiate another history read.");
-            flyout.Hide();
-            await WaitUntil(() => !content.IsLoaded);
-            flyout.ShowAt(button);
-            await WaitUntil(() => content.IsLoaded);
+            await CloseHistoryPopup(flyout);
+            await OpenHistoryPopup(button, flyout);
             Require(ReferenceEquals(content, flyout.Content) && ReferenceEquals(calendar, content.Children.OfType<CalendarDatePicker>().Single())
                 && calendar.Date?.Date == selectedDate?.Date,
                 "Closing and reopening history must retain its calendar and selected date.");
             Log("AIHub history flyout: native open realizes calendar, date unchanged, close/reopen retains controls PASS");
         }
-        finally { flyout.Hide(); }
-        await WaitUntil(() => flyout.Content is FrameworkElement { IsLoaded: false });
+        finally
+        {
+            try { await CloseHistoryPopup(flyout); }
+            finally
+            {
+                general.SettingsConfig.Enabled.AiHub = wasEnabled;
+                page.ViewModel.RefreshEnabledState();
+            }
+        }
+    }
+
+    private static async Task OpenHistoryPopup(DropDownButton button, Flyout flyout)
+    {
+        button.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
+        await NextRendering();
+        Require(button.IsEnabled && button.IsLoaded && button.XamlRoot != null, "Audit history requires an enabled, loaded anchor.");
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnOpened(object sender, object args) => opened.TrySetResult();
+        flyout.Opened += OnOpened;
+        try
+        {
+            flyout.ShowAt(button);
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await WaitUntil(() => flyout.IsOpen && flyout.Content is FrameworkElement { IsLoaded: true });
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException($"History popup open did not settle: opened={opened.Task.IsCompleted}, isOpen={flyout.IsOpen}, content={flyout.Content?.GetType().Name}, loaded={(flyout.Content as FrameworkElement)?.IsLoaded}, enabled={button.IsEnabled}.", ex);
+        }
+        finally { flyout.Opened -= OnOpened; }
+    }
+
+    private static async Task CloseHistoryPopup(Flyout flyout)
+    {
+        if (!flyout.IsOpen) return;
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(object sender, object args) => closed.TrySetResult();
+        flyout.Closed += OnClosed;
+        try
+        {
+            flyout.Hide();
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            Require(!flyout.IsOpen, "The history popup must close before another open.");
+        }
+        finally { flyout.Closed -= OnClosed; }
     }
 
     private sealed class LoadingHeartbeat : IDisposable

@@ -219,6 +219,8 @@ public sealed partial class WingetViewModel
             return;
         }
 
+        UpdatePollingInterval();
+
         // A status reply is a value snapshot. Publishing an empty property name
         // invalidates every XAML binding, including templates, selection and
         // focus. Only changed presentation values belong on the UI hot path.

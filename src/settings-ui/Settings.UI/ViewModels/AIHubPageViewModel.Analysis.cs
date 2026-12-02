@@ -61,7 +61,7 @@ public sealed partial class AIHubPageViewModel
         return (presentation.Item1, presentation.Item2, hasSkippedChannels ? InfoBarSeverity.Warning : presentation.Item3);
     }
 
-    internal static async Task<List<AuditResult>> ReadAuditHistoryAfterWritesAsync(Task pendingWrites, Func<Task<List<AuditResult>>> read)
+    internal static async Task<T> ReadAuditHistoryAfterWritesAsync<T>(Task pendingWrites, Func<Task<T>> read)
     {
         await pendingWrites.ConfigureAwait(false);
         return await read().ConfigureAwait(false);

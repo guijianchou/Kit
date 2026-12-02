@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Kit.AIHubLib.Models;
+using Microsoft.Win32.SafeHandles;
 
 namespace Kit.AIHubLib.Storage;
 
@@ -17,6 +19,54 @@ public sealed class AuditHistoryStorage
     private readonly string _storagePath;
     private readonly object _lock = new();
     private readonly string _mutexName;
+    private const long MaxCachedHistoryBytes = 32L * 1024 * 1024;
+    private HistoryStamp? _selectionStamp;
+    private List<AuditResult>? _selectionHistory;
+    private DateOnly? _lastSelectionPruneDate;
+
+    // Both queries describe the open file. ChangeTime catches same-length in-place
+    // edits with restored write times; FileId catches atomic replacement.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileBasicInfo
+    {
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public long ChangeTime;
+        public uint FileAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInfo
+    {
+        public ulong Volume;
+        public ulong IdLow;
+        public ulong IdHigh;
+    }
+
+    private readonly record struct HistoryStamp(ulong Volume, ulong IdLow, ulong IdHigh, long ChangeTime, long WriteTime, long Length);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetBasicInfo(SafeFileHandle handle, int infoClass, out FileBasicInfo info, uint size);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetIdInfo(SafeFileHandle handle, int infoClass, out FileIdInfo info, uint size);
+
+    private static HistoryStamp? GetHistoryStamp(FileStream stream)
+    {
+        if (OperatingSystem.IsWindows() && stream.Length <= MaxCachedHistoryBytes
+            && GetBasicInfo(stream.SafeFileHandle, 0 /* FileBasicInfo */, out var basic, (uint)Marshal.SizeOf<FileBasicInfo>()) && basic.ChangeTime > 0
+            && GetIdInfo(stream.SafeFileHandle, 18 /* FileIdInfo */, out var id, (uint)Marshal.SizeOf<FileIdInfo>()) && (id.IdLow | id.IdHigh) != 0)
+        {
+            return new(id.Volume, id.IdLow, id.IdHigh, basic.ChangeTime, basic.LastWriteTime, stream.Length);
+        }
+
+        return null;
+    }
 
     public AuditHistoryStorage(string? customDirectory = null)
     {
@@ -40,6 +90,68 @@ public sealed class AuditHistoryStorage
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return new List<AuditResult>();
+        }
+    }
+
+    public Task<(AuditResult? Snapshot, AuditHistoryStatistics Statistics)> LoadSelectionAsync(DateTime? localDate) => Task.Run(() =>
+    {
+        lock (_lock)
+        {
+            using var mutex = new Mutex(false, _mutexName);
+            AcquireMutex(mutex);
+            try
+            {
+                var history = ReadSelectionHistory();
+                var selected = history.Where(item => !localDate.HasValue || item.Timestamp.ToLocalTime().Date == localDate.Value.Date)
+                    .MaxBy(item => item.Timestamp);
+                // Findings and reports are mutable in the UI. Give it ownership of just the selected scan.
+                var snapshot = selected is null ? null : JsonSerializer.Deserialize(
+                    JsonSerializer.SerializeToUtf8Bytes(selected, AIHubLibJsonContext.Default.AuditResult), AIHubLibJsonContext.Default.AuditResult);
+                return (snapshot, AuditHistoryStatistics.From(history));
+            }
+            finally
+            {
+                mutex.ReleaseMutex();
+            }
+        }
+    });
+
+    private List<AuditResult> ReadSelectionHistory()
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        if (_lastSelectionPruneDate != today)
+        {
+            PruneReportExports();
+            _lastSelectionPruneDate = today;
+        }
+        FileStream stream;
+        try
+        {
+            stream = File.Open(_storagePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (IOException exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            _selectionHistory = null;
+            return [];
+        }
+
+        using (stream)
+        {
+            var stamp = GetHistoryStamp(stream);
+            bool hit = stamp.HasValue && stamp == _selectionStamp && _selectionHistory is not null;
+            var history = hit ? _selectionHistory! : ReadHistoryList(stream);
+            DateTime cutoff = DateTime.UtcNow.AddDays(-RetentionDays);
+            if (history.Any(item => Utc(item.Timestamp) < cutoff))
+            {
+                // A failed prune must be retried even when the file identity has not changed.
+                _selectionHistory = null;
+                history.RemoveAll(item => Utc(item.Timestamp) < cutoff);
+                WriteHistory(history);
+                stamp = null; // Replacement will acquire its own identity on the next lookup.
+            }
+            _selectionStamp = stamp;
+            _selectionHistory = stamp.HasValue && history.Count <= MaxRetainedAudits ? history : null;
+            return history;
         }
     }
 
@@ -191,14 +303,24 @@ public sealed class AuditHistoryStorage
         }
 
         // A damaged/unreadable history must never become an empty history on the next save.
-        var history = JsonSerializer.Deserialize(json, AIHubLibJsonContext.Default.ListAuditResult)
-            ?? throw new InvalidDataException("The audit history does not contain a valid list.");
+        var history = DeserializeHistory(json);
         if (history.RemoveAll(result => Utc(result.Timestamp) < DateTime.UtcNow.AddDays(-RetentionDays)) > 0)
         {
             WriteHistory(history);
         }
         return history;
     }
+
+    private static List<AuditResult> ReadHistoryList(FileStream stream)
+    {
+        // Honor the UTF-8/UTF-16/UTF-32 BOMs supported by the original history reader.
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+        return DeserializeHistory(reader.ReadToEnd());
+    }
+
+    private static List<AuditResult> DeserializeHistory(string json) =>
+        JsonSerializer.Deserialize(json, AIHubLibJsonContext.Default.ListAuditResult)
+        ?? throw new InvalidDataException("The audit history does not contain a valid list.");
 
     private void WriteHistory(List<AuditResult> history)
     {
@@ -239,7 +361,9 @@ public sealed class AuditHistoryStorage
     /// </summary>
     public const int MaxRetainedAudits = 200;
 
-    public void SaveResult(AuditResult result, int retentionDays = 30)
+    public void SaveResult(AuditResult result, int retentionDays = 30) => SaveRetainedHistory(result, retentionDays);
+
+    private List<AuditResult> SaveRetainedHistory(AuditResult result, int retentionDays)
     {
         lock (_lock)
         {
@@ -287,6 +411,8 @@ public sealed class AuditHistoryStorage
                     // Audit persistence has succeeded. Opening the report retries its independent export.
                     ManagedCommon.Logger.LogWarning("Audit saved; the period report export could not be refreshed.");
                 }
+
+                return history;
             }
             finally
             {
@@ -326,4 +452,8 @@ public sealed class AuditHistoryStorage
     public Task<List<AuditResult>> LoadHistoryAsync() => Task.Run(LoadHistory);
 
     public Task SaveHistoryAsync(AuditResult result, int retentionDays = 30) => Task.Run(() => SaveResult(result, retentionDays));
+
+    /// <summary>Returns statistics from the same retained snapshots committed by this save.</summary>
+    public Task<AuditHistoryStatistics> SaveHistoryAndGetStatisticsAsync(AuditResult result, int retentionDays = 30) =>
+        Task.Run(() => AuditHistoryStatistics.From(SaveRetainedHistory(result, retentionDays)));
 }

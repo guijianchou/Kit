@@ -38,10 +38,17 @@ public sealed partial class AIHubPageViewModel
             }
         }
 
-        return ReconcileHistoricalRisk(history, saved);
+        // LoadSelectionAsync returned a private copy of just this scan.
+        return ReconcileOwnedHistoricalRisk(history, saved);
     }
 
     internal static AuditResult ReconcileHistoricalRisk(AuditResult history, WeeklyScanSnapshot saved = null)
+    {
+        var copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToUtf8Bytes(history, AIHubLibJsonContext.Default.AuditResult), AIHubLibJsonContext.Default.AuditResult);
+        return ReconcileOwnedHistoricalRisk(copy, saved);
+    }
+
+    private static AuditResult ReconcileOwnedHistoricalRisk(AuditResult history, WeeklyScanSnapshot saved)
     {
         // A saved seven-day file may belong to a later scan on the same day, or may
         // omit channels. Never apply its item-N references to another evidence set.
@@ -52,19 +59,19 @@ public sealed partial class AIHubPageViewModel
             && !string.IsNullOrEmpty(history.AiEvidenceFingerprint)
             && (string.Equals(history.AiEvidenceFingerprint, AiHubAuditAnalysisService.CreateEvidenceFingerprint(saved.Events, "en-US"), StringComparison.Ordinal)
                 || string.Equals(history.AiEvidenceFingerprint, AiHubAuditAnalysisService.CreateEvidenceFingerprint(saved.Events, "zh-CN"), StringComparison.Ordinal));
-        var copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToUtf8Bytes(history, AIHubLibJsonContext.Default.AuditResult), AIHubLibJsonContext.Default.AuditResult);
-        bool hasObservedLevels = copy.Findings.Any(finding => finding.ObservedEventLevel.HasValue);
+        bool hasObservedLevels = history.Findings.Any(finding => finding.ObservedEventLevel.HasValue);
+        bool hasPersistedAi = HasPersistedAiAnalysis(history);
         if (exactEvidence)
         {
             var rules = AuditRuleEngine.Analyze(saved.Events);
-            copy.Findings = HasPersistedAiAnalysis(history)
+            history.Findings = hasPersistedAi
                 ? MergeIssues(rules, history.Findings.Where(IsPersistedAiFinding).Cast<AuditIssue>().ToList(), saved.Events,
                     replaceReviewedEvidence: string.Equals(history.AnalysisOutcome, "ok", StringComparison.OrdinalIgnoreCase))
                 : rules;
         }
         else if (hasObservedLevels)
         {
-            foreach (var finding in copy.Findings.Where(finding => finding.ObservedEventLevel is 1 or 2))
+            foreach (var finding in history.Findings.Where(finding => finding.ObservedEventLevel is 1 or 2))
             {
                 finding.Severity = "High";
             }
@@ -72,14 +79,14 @@ public sealed partial class AIHubPageViewModel
 
         if (exactEvidence || hasObservedLevels)
         {
-            copy.HealthScore = HealthScoreCalculator.Calculate(copy.Findings);
-            if (HasPersistedAiAnalysis(history))
+            history.HealthScore = HealthScoreCalculator.Calculate(history.Findings);
+            if (hasPersistedAi)
             {
-                copy.AiReportSummary = BuildAuditNarrative(copy.Findings, copy.EventsScanned,
-                    Math.Min(copy.EventsScanned, copy.AiAnalyzedEvents + copy.AiReusedEvents), PreferChinese());
+                history.AiReportSummary = BuildAuditNarrative(history.Findings, history.EventsScanned,
+                    Math.Min(history.EventsScanned, history.AiAnalyzedEvents + history.AiReusedEvents), PreferChinese());
             }
         }
 
-        return copy;
+        return history;
     }
 }

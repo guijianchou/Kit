@@ -7,6 +7,13 @@ on:
     paths:
       - 'src/Version.props'
       - 'src/PackageIdentity/AppxManifest.xml'
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version:
@@ -35,18 +42,27 @@ concurrency:
 jobs:
   release:
     name: Publish Windows x64 release
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.event == 'push')
     runs-on: windows-2022
     timeout-minutes: 240
 
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Resolve release version and validate metadata
         id: release
         shell: pwsh
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
           [xml]$versionProps = Get-Content -LiteralPath 'src/Version.props' -Raw
@@ -65,7 +81,7 @@ jobs:
           if (-not $hasChangelogEntry) {
             throw "changelog.md has no '### $version' section. Add release notes before publishing."
           }
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'branch') {
+          if ($env:GITHUB_EVENT_NAME -in @('push', 'workflow_run') -and $env:GITHUB_REF_TYPE -eq 'branch') {
             $tag = $version
           } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
             $tag = $env:INPUT_VERSION.Trim()
@@ -82,19 +98,42 @@ jobs:
           if ($requested -ne $version) {
             throw "Release '$tag' does not match src/Version.props ($version). Bump src/Version.props or dispatch the matching version."
           }
+          $commitSha = if ($env:GITHUB_EVENT_NAME -eq 'workflow_run' -and -not [string]::IsNullOrWhiteSpace($env:WORKFLOW_RUN_SHA)) {
+            $env:WORKFLOW_RUN_SHA.Trim()
+          } else {
+            $env:GITHUB_SHA
+          }
+          $shouldRelease = 'true'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_run') {
+            $existingJson = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $existing = $existingJson | ConvertFrom-Json
+              if (-not $existing.isDraft) {
+                $shouldRelease = 'false'
+                Write-Host "::notice::Release $tag is already published; skipping workflow_run build for $commitSha."
+              }
+            }
+          }
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "tag=$tag"
-          Write-Host "Releasing Kit $version from '$tag' ($($env:GITHUB_REF_TYPE), sparse package $packageVersion)."
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "commit_sha=$commitSha"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "should_release=$shouldRelease"
+          if ($shouldRelease -eq 'true') {
+            Write-Host "Releasing Kit $version from '$tag' at $commitSha ($($env:GITHUB_EVENT_NAME), sparse package $packageVersion)."
+          }
 
       - name: Set up Visual Studio MSBuild
+        if: steps.release.outputs.should_release == 'true'
         uses: microsoft/setup-msbuild@v3
 
       - name: Set up .NET SDK
+        if: steps.release.outputs.should_release == 'true'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
       - name: Cache NuGet packages
+        if: steps.release.outputs.should_release == 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -105,6 +144,7 @@ jobs:
             ${{ runner.os }}-nuget-
 
       - name: Restore and build the x64 Release solution
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         run: |
           $buildArguments = @(
@@ -142,6 +182,7 @@ jobs:
           }
 
       - name: Verify runtime layout and WinGet assets
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -184,6 +225,7 @@ jobs:
           }
 
       - name: Stage the Release delivery
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         run: |
           & pwsh -NoProfile -ExecutionPolicy Bypass -File tools/build/Stage-Release.ps1 -Version '${{ steps.release.outputs.version }}'
@@ -192,13 +234,14 @@ jobs:
           }
 
       - name: Package the portable archive
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         run: |
           $packageArguments = @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tools/build/New-ReleasePackage.ps1',
             '-Version', '${{ steps.release.outputs.version }}',
             '-Tag', '${{ steps.release.outputs.tag }}',
-            '-CommitSha', $env:GITHUB_SHA,
+            '-CommitSha', '${{ steps.release.outputs.commit_sha }}',
             '-Repository', $env:GITHUB_REPOSITORY,
             '-OutputDirectory', 'bin/release-artifacts'
           )
@@ -208,6 +251,7 @@ jobs:
           }
 
       - name: Verify staged Release contents
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         run: |
           & pwsh -NoProfile -ExecutionPolicy Bypass -File tools/build/verify-runtime-artifacts.ps1 `
@@ -217,6 +261,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Summarize the release package
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         run: |
           $metadata = Get-Content -LiteralPath 'bin/release-artifacts/release-metadata.json' -Raw | ConvertFrom-Json
@@ -233,6 +278,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value (($lines) -join ([string][char]10))
 
       - name: Verify Windows CI passed for this commit
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -242,7 +288,7 @@ jobs:
             Write-Warning 'Bypassing the Windows CI gate by workflow_dispatch input.'
             return
           }
-          $sha = $env:GITHUB_SHA
+          $sha = '${{ steps.release.outputs.commit_sha }}'
           $deadline = (Get-Date).AddMinutes(210)
           $appearanceDeadline = (Get-Date).AddMinutes(10)
           do {
@@ -280,6 +326,7 @@ jobs:
           } while ($true)
 
       - name: Upload release assets
+        if: steps.release.outputs.should_release == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: kit-release-${{ steps.release.outputs.version }}
@@ -292,7 +339,7 @@ jobs:
             TestResults/FrameworkReview/Release-*.manifest.json
 
       - name: Upload release diagnostics
-        if: always()
+        if: always() && steps.release.outputs.should_release == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: windows-release-reports
@@ -304,6 +351,7 @@ jobs:
             TestResults/FrameworkReview/Release-*.manifest.json
 
       - name: Publish the GitHub Release
+        if: steps.release.outputs.should_release == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -312,6 +360,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = '${{ steps.release.outputs.version }}'
           $tag = '${{ steps.release.outputs.tag }}'
+          $commitSha = '${{ steps.release.outputs.commit_sha }}'
           $archive = 'bin/release-artifacts/kit_' + $version + '_Portable.zip'
           $checksum = $archive + '.sha256'
           $notes = 'bin/release-artifacts/release-notes.md'
@@ -337,7 +386,7 @@ jobs:
           } else {
             $createArguments = @('release', 'create', $tag, $archive, $checksum, '--repo', $env:GITHUB_REPOSITORY, '--title', $version, '--notes-file', $notes)
             if ($env:GITHUB_REF_TYPE -ne 'tag') {
-              $createArguments += @('--target', $env:GITHUB_SHA)
+              $createArguments += @('--target', $commitSha)
             }
             if ($env:PRERELEASE -eq 'true') { $createArguments += '--prerelease' } else { $createArguments += '--latest' }
             gh @createArguments

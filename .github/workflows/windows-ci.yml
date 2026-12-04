@@ -148,8 +148,22 @@ jobs:
       - name: Run Portable updater regression tests
         shell: pwsh
         run: |
-          & ./x64/Debug/tests/Updater/Kit.Updater.Tests.exe --report-trx --results-directory TestResults/GitHubActions/Updater --minimum-expected-tests 53 --timeout 180s
-          if ($LASTEXITCODE -ne 0) { throw 'Portable updater regression tests failed.' }
+          $reportDirectory = Join-Path $env:GITHUB_WORKSPACE 'TestResults/GitHubActions/Updater'
+          New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
+          & ./x64/Debug/tests/Updater/Kit.Updater.Tests.exe --report-trx --results-directory $reportDirectory --minimum-expected-tests 53 --timeout 180s
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            foreach ($trxFile in @(Get-ChildItem -LiteralPath $reportDirectory -Filter '*.trx' -File -Recurse -ErrorAction SilentlyContinue)) {
+              [xml]$doc = Get-Content -LiteralPath $trxFile.FullName -Raw
+              $c = $doc.TestRun.ResultSummary.Counters
+              Write-Host "::error title=Updater test summary::exit=$exitCode total=$($c.total) executed=$($c.executed) passed=$($c.passed) failed=$($c.failed) notExecuted=$($c.notExecuted)"
+              foreach ($failed in @($doc.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' } | Select-Object -First 10)) {
+                $msg = if ($failed.Output -and $failed.Output.ErrorInfo) { ($failed.Output.ErrorInfo.Message -replace "[\r\n]+", ' ') } else { '' }
+                Write-Host "::error title=Updater failed::$($failed.testName) - $msg"
+              }
+            }
+            throw "Portable updater regression tests failed (exit code $exitCode)."
+          }
 
       - name: Run Settings UI unit tests
         shell: pwsh
@@ -195,12 +209,24 @@ jobs:
         run: |
           $reportDirectory = Join-Path $env:GITHUB_WORKSPACE 'TestResults/GitHubActions/Winget'
           New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
+          # InstalledWinGetAliasRunsReadOnlyVersionInThePseudoConsoleWithoutFallback is
+          # inconclusive on windows-2022 runners without a registered winget.exe alias (177/178).
           & (Join-Path $env:GITHUB_WORKSPACE 'x64/Debug/tests/Winget/Winget.UnitTests.exe') `
             --report-trx `
             --results-directory $reportDirectory `
-            --minimum-expected-tests 178
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+            --minimum-expected-tests 177
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            foreach ($trxFile in @(Get-ChildItem -LiteralPath $reportDirectory -Filter '*.trx' -File -Recurse -ErrorAction SilentlyContinue)) {
+              [xml]$doc = Get-Content -LiteralPath $trxFile.FullName -Raw
+              $c = $doc.TestRun.ResultSummary.Counters
+              Write-Host "::error title=WinGet test summary::exit=$exitCode total=$($c.total) executed=$($c.executed) passed=$($c.passed) failed=$($c.failed) notExecuted=$($c.notExecuted)"
+              foreach ($failed in @($doc.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' } | Select-Object -First 10)) {
+                $msg = if ($failed.Output -and $failed.Output.ErrorInfo) { ($failed.Output.ErrorInfo.Message -replace "[\r\n]+", ' ') } else { '' }
+                Write-Host "::error title=WinGet failed::$($failed.testName) - $msg"
+              }
+            }
+            exit $exitCode
           }
 
       - name: Run NetMap unit tests
@@ -212,8 +238,18 @@ jobs:
             --report-trx `
             --results-directory $reportDirectory `
             --minimum-expected-tests 140
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            foreach ($trxFile in @(Get-ChildItem -LiteralPath $reportDirectory -Filter '*.trx' -File -Recurse -ErrorAction SilentlyContinue)) {
+              [xml]$doc = Get-Content -LiteralPath $trxFile.FullName -Raw
+              $c = $doc.TestRun.ResultSummary.Counters
+              Write-Host "::error title=NetMap test summary::exit=$exitCode total=$($c.total) executed=$($c.executed) passed=$($c.passed) failed=$($c.failed) notExecuted=$($c.notExecuted)"
+              foreach ($failed in @($doc.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' } | Select-Object -First 10)) {
+                $msg = if ($failed.Output -and $failed.Output.ErrorInfo) { ($failed.Output.ErrorInfo.Message -replace "[\r\n]+", ' ') } else { '' }
+                Write-Host "::error title=NetMap failed::$($failed.testName) - $msg"
+              }
+            }
+            exit $exitCode
           }
 
       - name: Run UDP Test unit tests
@@ -267,13 +303,24 @@ jobs:
         run: |
           $reportDirectory = Join-Path $env:GITHUB_WORKSPACE 'TestResults/GitHubActions/AiHub'
           New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
+          # DownloadOrganizerServiceTests skips 1 test if no Downloads folder exists (974/975).
           & (Join-Path $env:GITHUB_WORKSPACE 'x64/Debug/tests/AiHub/Kit.AiHub.UnitTests.exe') `
             --report-trx `
             --results-directory $reportDirectory `
-            --minimum-expected-tests 975 `
+            --minimum-expected-tests 974 `
             --timeout 1200s
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            foreach ($trxFile in @(Get-ChildItem -LiteralPath $reportDirectory -Filter '*.trx' -File -Recurse -ErrorAction SilentlyContinue)) {
+              [xml]$doc = Get-Content -LiteralPath $trxFile.FullName -Raw
+              $c = $doc.TestRun.ResultSummary.Counters
+              Write-Host "::error title=AI Hub test summary::exit=$exitCode total=$($c.total) executed=$($c.executed) passed=$($c.passed) failed=$($c.failed) notExecuted=$($c.notExecuted)"
+              foreach ($failed in @($doc.TestRun.Results.UnitTestResult | Where-Object { $_.outcome -eq 'Failed' } | Select-Object -First 10)) {
+                $msg = if ($failed.Output -and $failed.Output.ErrorInfo) { ($failed.Output.ErrorInfo.Message -replace "[\r\n]+", ' ') } else { '' }
+                Write-Host "::error title=AI Hub failed::$($failed.testName) - $msg"
+              }
+            }
+            exit $exitCode
           }
 
       - name: Run Quick Access, CrashLog, and Diagnostics regression tests

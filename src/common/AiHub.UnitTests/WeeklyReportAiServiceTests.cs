@@ -20,6 +20,27 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 public sealed class WeeklyReportAiServiceTests
 {
     [TestMethod]
+    public void IndependentReviewExcludesLegacyGradesButKeepsRawEvidence()
+    {
+        var input = Input([Event("Application Error", 2, 1000)]);
+        var audit = new AuditResult
+        {
+            AnalysisOutcome = "ok",
+            Findings = [new() { Severity = "High", Title = "Legacy classification" }],
+        };
+        var scan = new WeeklyScanSnapshot(1, "fixture-scan", DateTime.UtcNow, audit, []);
+        var request = WeeklyReportAiService.BuildRequest(input with { Scan = scan });
+        Assert.IsNull(request.ScanReference);
+        Assert.AreEqual(1, request.Selection.ProvidedEvents);
+        Assert.AreEqual(1, request.Evidence.Count);
+
+        audit.RiskPolicyVersion = AuditRiskPolicy.CurrentVersion;
+        request = WeeklyReportAiService.BuildRequest(input with { Scan = scan });
+        Assert.IsNotNull(request.ScanReference);
+        Assert.AreEqual(1, request.ScanReference.Findings.Count);
+    }
+
+    [TestMethod]
     public async Task EmbeddedDedicatedPolicyDeploysAndNeverOverwritesCustomContent()
     {
         using var fixture = new FixtureDirectory();

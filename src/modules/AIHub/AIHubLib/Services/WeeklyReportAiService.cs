@@ -322,7 +322,7 @@ public static class WeeklyReportAiService
 
     private static WeeklyScanReference? ScanReference(WeeklyScanSnapshot? scan)
     {
-        if (scan is null) return null;
+        if (scan is null || scan.Audit.RiskPolicyVersion != AuditRiskPolicy.CurrentVersion) return null;
         var audit = scan.Audit;
         var findings = audit.Findings.OrderBy(item => item.IsHigh ? 0 : item.IsMedium ? 1 : 2).Take(12)
             .Select((item, index) => new WeeklyScanFinding("scan-finding-" + (index + 1).ToString(CultureInfo.InvariantCulture),

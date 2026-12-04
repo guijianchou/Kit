@@ -808,7 +808,7 @@ internal static partial class AiHubUxSmoke
         phase.SetValue(vm, ScanPhase.Scanning);
         phase.SetValue(vm, ScanPhase.SelectingTargets);
         Require(!string.IsNullOrEmpty(vm.AuditElapsedText), "The historical reset fixture must begin with a previous scan clock.");
-        var history = new AuditResult { HealthScore = 75, Timestamp = DateTime.UtcNow.AddDays(-2), Findings = new() { new AuditIssueEnhanced { Title = "Synthetic historical finding", Severity = "Medium", LogName = "System" } } };
+        var history = new AuditResult { RiskPolicyVersion = AuditRiskPolicy.CurrentVersion, HealthScore = 75, Timestamp = DateTime.UtcNow.AddDays(-2), Findings = new() { new AuditIssueEnhanced { Title = "Synthetic historical finding", Severity = "Medium", LogName = "System" } } };
         Invoke(vm, "ApplyHistoricalAudit", history);
         Require(vm.AllIssues.Count == 1 && !vm.HasAiReport && vm.AiReportFindings.Count == 0 && Field<List<SecurityEvent>>(vm, "_lastAuditEvents").Count == 0, "Historical snapshot must clear unrelated AI report and event evidence.");
         Require(string.IsNullOrEmpty(vm.AuditElapsedText), "Historical snapshots must not display elapsed time from the previous scan.");
@@ -949,8 +949,8 @@ internal static partial class AiHubUxSmoke
         var originalSnapshot = Field<AuditResult>(vm, "_auditOverviewSnapshot");
         var ruleIssues = new List<AuditIssueEnhanced>
         {
-            new() { Title = "Local fixture finding", EventId = "1", LogName = "System", Severity = "Medium" },
-            new() { Title = "Local finding enhanced by AI", EventId = "2", LogName = "System", Severity = "Low" },
+            new() { Title = "Local fixture finding", EventId = "1", LogName = "System", Source = "Synthetic", Affected = "Synthetic", Severity = "Medium" },
+            new() { Title = "Local finding enhanced by AI", EventId = "2", LogName = "System", Source = "Synthetic", Affected = "Synthetic", Severity = "Low" },
         };
         var aiIssues = new[]
         {
@@ -1212,6 +1212,7 @@ internal static partial class AiHubUxSmoke
             vm.IsStatusOpen = false;
             Invoke(vm, "ApplyHistoricalAudit", new AuditResult
             {
+                RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
                 HealthScore = 75, Timestamp = DateTime.UtcNow,
                 Findings = new() { new AuditIssueEnhanced { Title = "Retained local finding", Severity = "Medium", LogName = "System" } },
             });
@@ -1371,6 +1372,7 @@ internal static partial class AiHubUxSmoke
         var timestamp = new DateTime(2026, 11, 7, 12, 0, 0, DateTimeKind.Utc);
         return new AuditResult
         {
+            RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
             Timestamp = timestamp, ScanStart = timestamp.AddDays(-2), ScanEnd = timestamp,
             CollectionProfile = AuditCollectionProfile.ForMode(EventLogService.AuditMode.Extended),
             HealthScore = 76, EventsScanned = 238,
@@ -1400,9 +1402,9 @@ internal static partial class AiHubUxSmoke
         var end = fixture.ScanEnd.Value;
         var events = new List<SecurityEvent>
         {
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-1), "Recent interruption"),
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-5), "Earlier interruption"),
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-20), "Older interruption"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-1), "Recent interruption"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-5), "Earlier interruption"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-20), "Older interruption"),
         };
         var calls = new List<AuditEvidenceWindow>();
         var session = new AuditEvidenceSession((window, _, _, _, _) =>
@@ -1543,8 +1545,8 @@ internal static partial class AiHubUxSmoke
         var end = FluentAuditFixture().ScanEnd.Value;
         SecurityEvent[] events =
         {
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-1), "Synthetic recent shutdown"),
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-5), "Synthetic earlier shutdown"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-1), "Synthetic recent shutdown"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-5), "Synthetic earlier shutdown"),
         };
         const string previousSummary = "Previous DeepSeek synthetic complete report";
         const string currentScope = "synthetic-gpt-6-astra-scope";
@@ -1807,6 +1809,7 @@ internal static partial class AiHubUxSmoke
             }));
             var previous = new AuditResult
             {
+                RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
                 Timestamp = end, ScanStart = end.AddDays(-7), ScanEnd = end, EventsScanned = events.Length,
                 CollectionProfile = AuditCollectionProfile.ForMode(EventLogService.AuditMode.Extended),
                 Findings = AuditRuleEngine.Analyze(events).Select(issue => new AuditIssueEnhanced(issue) { EventRef = "item-000001" }).ToList(),
@@ -2317,10 +2320,11 @@ internal static partial class AiHubUxSmoke
         var original = Field<AuditResult>(vm, "_auditOverviewSnapshot");
         string originalScope = Field<string>(vm, "_knownAuditAnalysisScope");
         var timestamp = DateTime.UtcNow;
-        SecurityEvent[] events = { new(41, "System", "Kernel-Power", 1, timestamp.AddMinutes(-5), "Synthetic reviewed shutdown") };
+        SecurityEvent[] events = { new(41, "System", "Microsoft-Windows-Kernel-Power", 1, timestamp.AddMinutes(-5), "Synthetic reviewed shutdown") };
         var rules = AuditRuleEngine.Analyze(events);
         var snapshot = new AuditResult
         {
+            RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
             Timestamp = timestamp, ScanStart = timestamp.AddDays(-2), ScanEnd = timestamp, EventsScanned = 1,
             Findings = rules.Select(issue => new AuditIssueEnhanced(issue) { EventRef = "item-000001" }).ToList(),
             HealthScore = HealthScoreCalculator.Calculate(rules), AnalysisOutcome = "ok", AiAnalysisScope = "previous-synthetic-scope",
@@ -2404,6 +2408,7 @@ internal static partial class AiHubUxSmoke
             Require(warningRules.Single().IsMedium, "The separate Warning fixture must begin at Medium risk before AI review.");
             var warningSnapshot = new AuditResult
             {
+                RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
                 Timestamp = timestamp, ScanStart = timestamp.AddDays(-2), ScanEnd = timestamp, EventsScanned = 1,
                 Findings = warningRules, HealthScore = HealthScoreCalculator.Calculate(warningRules),
             };
@@ -2422,7 +2427,7 @@ internal static partial class AiHubUxSmoke
             Invoke(vm, "ApplyAiAnalysis", warningFinal with { Issues = new[] { reviewedWarning } }, warningRules, warningEvents, warningSnapshot, false);
             Require(vm.AllIssues.Count == 1 && vm.AllIssues[0].IsLow && warningSnapshot.Findings.Single().IsLow &&
                 warningSnapshot.Findings[0].ObservedEventLevel == 3 && vm.HighCount == 0 && vm.MediumCount == 0 && vm.LowCount == 1,
-                "Complete AI review may lower a Warning event to Low because it has no observed Critical/Error evidence.");
+                "Complete AI review may lower an ordinary Warning event without confirmed severe impact to Low.");
             SetPrivate(vm, "_retainingAiReport", true);
             Invoke(vm, "ApplyAiAnalysis", warningFinal, warningRules, warningEvents, warningSnapshot, false);
             Require(vm.AllIssues.Count == 0 && warningSnapshot.Findings.Count == 0 && vm.HealthScore == 100 && warningSnapshot.HealthScore == 100 &&
@@ -2433,6 +2438,63 @@ internal static partial class AiHubUxSmoke
             Invoke(vm, "ApplyAiAnalysis", warningFinal with { CompleteEvidenceCoverage = false, IsPartial = true }, warningRules, warningEvents, warningSnapshot, false);
             Require(vm.AllIssues.Count == 0 && warningSnapshot.Findings.Count == 0 && vm.AiReportSummaryText == acceptedWarningSummary,
                 "A later partial retry cannot resurrect Warning rules dismissed by the last complete assessment.");
+
+            SecurityEvent[] applicationEvents =
+            {
+                new(1000, "Application", "Application Error", 2, timestamp.AddMinutes(-3), "Faulting application name: Wow.exe, version: 1.0"),
+                new(3100, "Application", "Microsoft-Windows-Search", 2, timestamp.AddMinutes(-4), "Search service failed to initialize"),
+            };
+            var applicationRules = AuditRuleEngine.Analyze(applicationEvents);
+            Require(applicationRules.Count == 2 && applicationRules.All(issue => issue.IsMedium),
+                "Ordinary WoW and Search Error records must begin at Medium instead of inheriting a blanket High floor.");
+            var applicationSnapshot = new AuditResult
+            {
+                RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
+                Timestamp = timestamp, ScanStart = timestamp.AddDays(-2), ScanEnd = timestamp, EventsScanned = 2,
+                Findings = applicationRules, HealthScore = HealthScoreCalculator.Calculate(applicationRules),
+            };
+            var applicationFinal = final with
+            {
+                AnalyzedEvents = 2,
+                EvidenceFingerprint = (string)typeof(AiHubAuditAnalysisService).GetMethod("CreateEvidenceFingerprint", BindingFlags.Static | BindingFlags.NonPublic)
+                    .Invoke(null, new object[] { applicationEvents, null }),
+            };
+            Invoke(vm, "ApplyHistoricalAudit", applicationSnapshot);
+            SetPrivate(vm, "_persistCurrentAudit", false);
+            Invoke(vm, "ApplyAiAnalysis", applicationFinal with { CompleteEvidenceCoverage = false, IsPartial = true }, applicationRules, applicationEvents, applicationSnapshot, false);
+            Require(vm.MediumCount == 2 && vm.HighCount == 0 && applicationSnapshot.AnalysisOutcome == "partial",
+                "Partial reviews preserve ordinary unreviewed Error evidence at its local Medium interpretation.");
+            Invoke(vm, "ApplyAiAnalysis", applicationFinal with { Issues = new[] { reviewedWarning } }, applicationRules, applicationEvents, applicationSnapshot, false);
+            Require(vm.AllIssues.Count == 1 && vm.AllIssues[0].IsLow && vm.AllIssues[0].ObservedEventLevel == 2
+                && vm.HighCount == 0 && vm.MediumCount == 0 && vm.HealthScore == 98,
+                "A complete review can lower an ordinary application Error to Low and dismiss another reviewed ordinary Error.");
+            Invoke(vm, "ApplyAiAnalysis", applicationFinal, applicationRules, applicationEvents, applicationSnapshot, false);
+            Require(vm.AllIssues.Count == 0 && applicationSnapshot.HealthScore == 100 && applicationSnapshot.RiskPolicyVersion == AuditRiskPolicy.CurrentVersion,
+                "A complete empty review can dismiss ordinary application Error findings and persists the current risk policy.");
+            string currentAssessmentStatus = vm.AiSummaryStatusText;
+
+            var legacyRisk = FluentAuditFixture();
+            legacyRisk.RiskPolicyVersion = 0;
+            legacyRisk.HealthScore = 40;
+            legacyRisk.AnalysisOutcome = "ok";
+            legacyRisk.AiAnalysisScope = "current-synthetic-scope";
+            legacyRisk.AiReportSummary = "Old policy reported Critical risk";
+            foreach (var issue in legacyRisk.Findings)
+            {
+                issue.Severity = "High";
+                issue.ObservedEventLevel = 2;
+            }
+            Invoke(vm, "ApplyHistoricalAudit", legacyRisk);
+            Invoke(vm, "RefreshAuditReportIdentity", "current-synthetic-scope");
+            Require(!vm.HasCurrentAuditRisk && !vm.IsHealthCritical && !vm.IsCriticalScore && vm.HealthScoreText == "—"
+                && vm.HealthScore == 40 && Field<bool>(vm, "_auditReportNeedsRefresh") && vm.AiReportFindings.Count == 0
+                && vm.AiReportSummaryText != legacyRisk.AiReportSummary && !vm.IsAiSummaryCompleted && vm.IsAiSummaryCaution
+                && vm.AiSummaryStatusText != currentAssessmentStatus,
+                "Old policy scores remain historical data; without exact evidence the UI must not claim current Critical risk or a current AI report.");
+            vm.RefreshLocalization();
+            Require(!vm.IsAiSummaryCompleted && vm.IsAiSummaryCaution && !vm.HasCurrentAuditRisk
+                && vm.AiReportSummaryText == vm.OverviewDescription && vm.AiSummaryStatusText != currentAssessmentStatus,
+                "Relocalizing a legacy report must retain its reassessment warning and never restore a completed-analysis badge.");
             Invoke(vm, "ApplyHistoricalAudit", snapshot);
             await NextRendering();
             await Capture(page, "aihub-ai-final-assessment.png");
@@ -2447,7 +2509,7 @@ internal static partial class AiHubUxSmoke
             if (original != null) Invoke(vm, "ApplyHistoricalAudit", original);
             else Invoke(vm, "ClearAuditSnapshot");
         }
-        Log("AI final assessment Critical High floor and omission preservation, Warning downgrade and dismissal, partial preservation and scope identity PASS");
+        Log("AI final assessment severe-impact floor, ordinary Error review, legacy risk invalidation, partial preservation and scope identity PASS");
 
         static void SetPrivate(AIHubPageViewModel model, string field, object value) =>
             typeof(AIHubPageViewModel).GetField(field, PrivateInstance).SetValue(model, value);

@@ -15,7 +15,7 @@ using Kit.AiHub.Storage;
 public sealed class SecurityPolicyService
 {
     public const int MaximumPolicyBytes = 64 * 1024;
-    public const string CurrentTemplateVersion = "5";
+    public const string CurrentTemplateVersion = "7";
     private static readonly UTF8Encoding PolicyEncoding = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private readonly AiHubStorageFiles _files;
     private readonly string _pluginPackagesDirectory;
@@ -110,6 +110,8 @@ public sealed class SecurityPolicyService
                     || content == NormalizePolicy(TaskPolicyDefaults.PreviousSecurityAuditInstructions)
                     || content == NormalizePolicy(TaskPolicyDefaults.Version2SecurityAuditInstructions)
                     || content == NormalizePolicy(TaskPolicyDefaults.Version3SecurityAuditInstructions)
+                    || content == NormalizePolicy(TaskPolicyDefaults.Version5SecurityAuditInstructions)
+                    || content == NormalizePolicy(TaskPolicyDefaults.Version4SecurityAuditInstructions)
                     || content == NormalizePolicy(TaskPolicyDefaults.StructuredSecurityAuditInstructions),
                 "system-optimization" => content == TaskPolicyDefaults.LegacySystemOptimizationInstructions.ReplaceLineEndings("\n").Trim() ||
                     content == TaskPolicyDefaults.PreviousSystemOptimizationInstructions.ReplaceLineEndings("\n").Trim() ||

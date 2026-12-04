@@ -16,7 +16,7 @@ namespace Kit.AIHubLib.Services;
 /// <summary>Independent weekly workflow: Fast reuses a scan, Full collects seven days and requests shared-engine review.</summary>
 public sealed partial class WeeklyReportService : IDisposable, IAsyncDisposable
 {
-    private const string TemplateIdentity = "weekly-v1";
+    private const string TemplateIdentity = "weekly-v2-risk-policy";
     private static readonly string[] StabilityChannels = ["System", "Application", "Setup"];
     private readonly WindowsStabilityReportStorage _storage;
     private readonly WeeklyScanSnapshotStore _scans;
@@ -143,6 +143,8 @@ public sealed partial class WeeklyReportService : IDisposable, IAsyncDisposable
                     : await _scans.LoadAsync(end, cancellationToken).ConfigureAwait(false);
                 if (mode == WeeklyReportMode.Fast && scan is null)
                     throw new InvalidOperationException("此日期没有可复用的七天扫描，请选择 Full 周报。 / No saved seven-day scan is available for this date. Select Full report.");
+                if (mode == WeeklyReportMode.Fast && scan!.Audit.RiskPolicyVersion != AuditRiskPolicy.CurrentVersion)
+                    throw new InvalidOperationException("此扫描使用旧风险分级规则，请重新审计或选择 Full 周报；原始记录仍保留。 / This scan uses an older risk policy. Reassess it or select Full report; the original record is retained.");
                 var finish = mode == WeeklyReportMode.Fast ? new DateTimeOffset(WeeklyScanSnapshotStore.Utc(scan!.Audit.ScanEnd!.Value)).ToLocalTime() : end.ToLocalTime();
                 string analysisIdentity = mode == WeeklyReportMode.Full ? await _identity(cancellationToken).ConfigureAwait(false) : "reused-scan";
                 string scanFingerprint = scan?.Id ?? "none";
@@ -222,7 +224,8 @@ public sealed partial class WeeklyReportService : IDisposable, IAsyncDisposable
                 var source = new WeeklyReportSource(mode, cacheIdentity, evidenceFingerprint, scan?.Id ?? string.Empty,
                     scan?.Audit.ScanStart is { } scanStart ? WeeklyScanSnapshotStore.Utc(scanStart) : null,
                     scan?.Audit.ScanEnd is { } scanEnd ? WeeklyScanSnapshotStore.Utc(scanEnd) : null,
-                    scan?.RawEventsAvailable ?? false, scan?.RawEventsTruncated ?? false, review.UsedModel, review.UsedRoute, analysisIdentity);
+                    scan?.RawEventsAvailable ?? false, scan?.RawEventsTruncated ?? false, review.UsedModel, review.UsedRoute, analysisIdentity)
+                { TemplateVersion = TemplateIdentity };
                 data = ApplyReview(data, review, source, chinese: true);
                 english = ApplyReview(english, review, source, chinese: false);
                 progress?.Report(new("save", "保存中英文报告 / Saving both report languages"));

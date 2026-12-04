@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Kit.AIHubLib.Services;
 
 namespace Kit.AIHubLib.Models;
 
@@ -9,6 +10,7 @@ public sealed record AuditReportIssue(AuditIssueEnhanced Latest, int ObservedDay
 {
     public int PreviousPeakSeverity { get; init; }
     public DateTime? LastObservedAt { get; init; }
+    public bool LegacyRiskPolicy { get; init; }
 }
 public sealed record AuditDailySnapshot(DateOnly Date, int Audits, AuditResult Snapshot);
 public sealed record AuditReportSection(string Title, string Text);
@@ -52,13 +54,22 @@ public sealed record AuditPeriodReport(
             .ToDictionary(group => group.Key, group => group.Max(Severity), StringComparer.OrdinalIgnoreCase);
         var groups = current.SelectMany(day => day.Scans.SelectMany(scan => scan.Findings.Select(issue => (day.Date, Scan: scan, Issue: issue))))
             .GroupBy(item => IssueKey(item.Issue), StringComparer.OrdinalIgnoreCase).ToArray();
-        // At equal severity, retain reviewed AI remedies instead of later generic rule text.
-        var issues = groups.Select(group => new AuditReportIssue(
-                group.OrderByDescending(item => Severity(item.Issue))
+        // A current-policy assessment supersedes an older grade for the same issue.
+        // Keep legacy-only findings and their original grades explicitly marked.
+        var issues = groups.Select(group =>
+        {
+            var selected = group.OrderByDescending(item => item.Scan.RiskPolicyVersion == AuditRiskPolicy.CurrentVersion)
+                    .ThenByDescending(item => Severity(item.Issue))
                     .ThenByDescending(item => item.Scan.AnalysisOutcome is "ok" or "partial" || !string.IsNullOrEmpty(item.Scan.UsedModel))
-                    .ThenByDescending(item => Utc(item.Scan.Timestamp)).ThenByDescending(item => Severity(item.Issue)).First().Issue,
+                    .ThenByDescending(item => Utc(item.Scan.Timestamp)).First();
+            return new AuditReportIssue(selected.Issue,
                 group.Select(item => item.Date).Distinct().Count(), group.Max(item => item.Issue.Occurrences), previousIssues.ContainsKey(group.Key))
-            { PreviousPeakSeverity = previousIssues.GetValueOrDefault(group.Key), LastObservedAt = group.Max(item => Utc(item.Scan.Timestamp)) })
+            {
+                PreviousPeakSeverity = previousIssues.GetValueOrDefault(group.Key),
+                LastObservedAt = group.Max(item => Utc(item.Scan.Timestamp)),
+                LegacyRiskPolicy = selected.Scan.RiskPolicyVersion != AuditRiskPolicy.CurrentVersion,
+            };
+        })
             .OrderByDescending(item => Severity(item.Latest)).ThenByDescending(item => item.ObservedDays).ToArray();
         return new(start, endDate, previousStart, previousEnd,
             current.Select(day => new AuditReportDay(day.Date, day.Count, day.Latest.HealthScore, day.Latest.HighCount, day.Latest.MediumCount, day.Latest.LowCount)).ToArray(),
@@ -85,12 +96,12 @@ public sealed record AuditPeriodReport(
                     findings.Count(issue => issue.IsHigh), findings.Count(issue => issue.IsMedium), findings.Count(issue => issue.IsLow),
                     day.Scans.Any(scan => scan.EvidenceIncomplete || scan.SkippedChannels?.Count > 0 || scan.LimitedChannels?.Count > 0),
                     day.Scans.Any(scan => scan.AnalysisOutcome is "pending" or "partial" or "failed" or "cancelled"),
-                    day.Scans.Any(scan => string.IsNullOrWhiteSpace(scan.CollectionProfile) || scan.ScanStart is null || scan.ScanEnd is null || scan.ScanEnd <= scan.ScanStart));
+                    day.Scans.Any(scan => scan.RiskPolicyVersion != AuditRiskPolicy.CurrentVersion || string.IsNullOrWhiteSpace(scan.CollectionProfile) || scan.ScanStart is null || scan.ScanEnd is null || scan.ScanEnd <= scan.ScanStart));
             }).ToArray(),
             LatestSavedAt = current.SelectMany(day => day.Scans).Select(scan => (DateTime?)Utc(scan.Timestamp)).Max(),
-            CompletedAiAudits = current.SelectMany(day => day.Scans).Count(scan => scan.AnalysisOutcome == "ok"),
+            CompletedAiAudits = current.SelectMany(day => day.Scans).Count(scan => scan.AnalysisOutcome == "ok" && scan.RiskPolicyVersion == AuditRiskPolicy.CurrentVersion),
             IncompleteAiAudits = current.SelectMany(day => day.Scans).Count(scan => scan.AnalysisOutcome is "pending" or "partial" or "failed" or "cancelled"),
-            Models = current.SelectMany(day => day.Scans).Where(scan => scan.AnalysisOutcome == "ok" && !string.IsNullOrWhiteSpace(scan.UsedModel))
+            Models = current.SelectMany(day => day.Scans).Where(scan => scan.AnalysisOutcome == "ok" && scan.RiskPolicyVersion == AuditRiskPolicy.CurrentVersion && !string.IsNullOrWhiteSpace(scan.UsedModel))
                 .Select(scan => scan.UsedModel).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
         };
     }

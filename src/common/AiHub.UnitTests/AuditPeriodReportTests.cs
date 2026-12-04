@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Kit.AIHubLib.Models;
+using Kit.AIHubLib.Services;
 using Kit.AIHubLib.Storage;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -190,7 +191,7 @@ public sealed class AuditPeriodReportTests
         var incremental = Audit(11, 20, 10, 90, "app", 2);
         incremental.AnalysisOutcome = "skipped";
         incremental.Findings[0].Recommendation = "Check the event log.";
-        var empty = new AuditResult { Timestamp = incremental.Timestamp.AddHours(1), HealthScore = 100, AnalysisOutcome = "skipped" };
+        var empty = new AuditResult { RiskPolicyVersion = AuditRiskPolicy.CurrentVersion, Timestamp = incremental.Timestamp.AddHours(1), HealthScore = 100, AnalysisOutcome = "skipped" };
         var report = AuditPeriodReport.From([reviewed, incremental, empty], new DateOnly(2026, 11, 20), TimeZoneInfo.Utc, false);
         Assert.AreEqual(100, report.Days.Single().HealthScore);
         Assert.AreEqual(3, report.Days.Single().Audits);
@@ -287,7 +288,7 @@ public sealed class AuditPeriodReportTests
         using var fixture = new FixtureDirectory();
         var store = new AuditHistoryStorage(fixture.RootPath);
         DateTime timestamp = DateTime.UtcNow;
-        var scan = new AuditResult { Timestamp = timestamp, AnalysisOutcome = "pending", HealthScore = 45 };
+        var scan = new AuditResult { RiskPolicyVersion = AuditRiskPolicy.CurrentVersion, Timestamp = timestamp, AnalysisOutcome = "pending", HealthScore = 45 };
         store.SaveResult(scan);
         string path = Path.Combine(store.ReportsDirectory, $"monthly-{timestamp.ToLocalTime():yyyy-MM-dd}.md");
         File.WriteAllText(path, "# Legacy monthly report\nPrevious summary.");
@@ -436,7 +437,7 @@ public sealed class AuditPeriodReportTests
         Assert.IsTrue(old.HistoryIncomplete);
         Assert.AreEqual("Previous report", await File.ReadAllTextAsync(oldExport));
         DateTime future = DateTime.Today.AddMonths(3).AddHours(12).ToUniversalTime();
-        var audit = new AuditResult { Timestamp = future, HealthScore = 80 };
+        var audit = new AuditResult { RiskPolicyVersion = AuditRiskPolicy.CurrentVersion, Timestamp = future, HealthScore = 80 };
         store.SaveResult(audit);
         var report = await store.LoadPeriodReportAsync(DateOnly.FromDateTime(future.ToLocalTime()), TimeZoneInfo.Local, true);
         Assert.IsFalse(report.HistoryIncomplete);
@@ -448,6 +449,7 @@ public sealed class AuditPeriodReportTests
 
     private static AuditResult Audit(int month, int day, int hour, int score, string affected, int occurrences) => new()
     {
+        RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
         Timestamp = new DateTime(2026, month, day, hour, 0, 0, DateTimeKind.Utc), HealthScore = score,
         Findings = [new() { Key = "failure", Category = "Application", Affected = affected, EventId = "1000", Severity = "Medium", Occurrences = occurrences }],
     };

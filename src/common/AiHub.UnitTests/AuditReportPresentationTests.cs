@@ -423,6 +423,7 @@ public sealed class AuditReportPresentationTests
         var timestamp = new DateTime(2026, 11, day, 12, 0, 0, DateTimeKind.Utc);
         return new()
         {
+            RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
             Timestamp = timestamp, ScanStart = timestamp.AddDays(-windowDays), ScanEnd = timestamp, HealthScore = score, AnalysisOutcome = "skipped",
             CollectionProfile = AuditCollectionProfile.ForMode(EventLogService.AuditMode.Extended),
         };

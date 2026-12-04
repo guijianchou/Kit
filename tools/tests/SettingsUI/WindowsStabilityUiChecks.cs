@@ -345,6 +345,7 @@ internal static class WindowsStabilityUiChecks
             var scanEvidence = FixtureCollection(scanEnd.AddDays(-7), scanEnd);
             await scanStore.SaveAsync(new AuditResult
             {
+                RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
                 ScanStart = scanEnd.AddDays(-7).UtcDateTime, ScanEnd = scanEnd.UtcDateTime,
                 Timestamp = scanEnd.UtcDateTime, EventsScanned = scanEvidence.Events.Count,
                 CollectionProfile = "Full", UsedModel = "fixture-saved-scan", AnalysisOutcome = "ok",

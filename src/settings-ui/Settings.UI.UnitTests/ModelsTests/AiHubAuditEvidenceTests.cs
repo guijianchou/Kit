@@ -127,7 +127,7 @@ public sealed class AiHubAuditEvidenceTests
             new(42, "System", "provider", 2, now, "first"),
             new(42, "System", "provider", 2, now.AddMinutes(-1), "second"),
         ];
-        var rules = new List<AuditIssueEnhanced> { new() { EventId = "42", LogName = "System", Severity = "High" } };
+        var rules = new List<AuditIssueEnhanced> { new() { EventId = "42", LogName = "System", Source = "provider", Affected = "provider", Severity = "High" } };
         var first = Finding("item-000001", "Low", 1);
         first.EventId = "untrusted";
         first.LogName = "Application";
@@ -228,6 +228,14 @@ public sealed class AiHubAuditEvidenceTests
         var next = AiHubAuditAnalysisService.PrepareAnalysisRequest(cache, "policy", [unrelated, disk, app], false);
         CollectionAssert.AreEqual(new[] { disk, app }, next.Items);
         Assert.AreEqual(0, next.Plan.ReusedIssues.Count, "The superseded app finding must not survive beside its replacement.");
+        var packed = AuditEvidencePacking.Create(next.Items);
+        Assert.AreEqual(
+            0,
+            packed.CreateIndependentBatchBoundaries(next.Plan.CorrelatedContexts).Count,
+            "The known affected-identifier relationship must keep distant disk and app evidence together when balancing.");
+        Assert.IsTrue(
+            AiHubAuditAnalysisService.CreateAnalysisOptions(null, next.Plan).BalanceBatchesForConcurrency,
+            "Historical context must constrain boundaries without serializing unrelated incremental evidence.");
         var replacement = Finding("item-000001", "Medium", 1);
         replacement.Description = "Compare item-000001 and item-000002.";
         var restored = next.Plan.RestoreReference(replacement);
@@ -252,10 +260,10 @@ public sealed class AiHubAuditEvidenceTests
         DateTime end = new(2026, 11, 26, 12, 0, 0, DateTimeKind.Utc);
         var events = new List<SecurityEvent>
         {
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-1), "Recent interruption"),
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-5), "Earlier interruption"),
-            new(41, "System", "Kernel-Power", 1, end.AddDays(-20), "Older interruption"),
-            new(41, "System", "Kernel-Power", 1, null, "Unknown time"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-1), "Recent interruption"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-5), "Earlier interruption"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, end.AddDays(-20), "Older interruption"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, null, "Unknown time"),
         };
         Assert.AreEqual(1, AIHubPageViewModel.SelectAuditRangeEvents(events, end.AddDays(-2), end).Count);
         Assert.AreEqual(2, AIHubPageViewModel.SelectAuditRangeEvents(events, end.AddDays(-7), end).Count);
@@ -396,6 +404,12 @@ public sealed class AiHubAuditEvidenceTests
         target.ApiKey = "test-key-a";
         target.Model = "model-b";
         Assert.AreNotEqual(initial, AiHubAuditAnalysisService.CreateConfigurationFingerprint(configuration));
+        target.Model = "model-a";
+        configuration.MaxConcurrentAnalysis = 4;
+        Assert.AreNotEqual(
+            initial,
+            AiHubAuditAnalysisService.CreateConfigurationFingerprint(configuration),
+            "A different worker budget changes scan batch boundaries and must invalidate cached analysis scope.");
     }
 
     private static AuditIssue Finding(string reference, string severity, int occurrences, params string[] related) => new()

@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
 using Kit.AIHubLib.Models;
+using Kit.AIHubLib.Services;
 using Kit.Settings.UI;
 using Kit.Settings.UI.Services;
 using Kit.Settings.UI.ViewModels;
@@ -75,6 +76,7 @@ internal static partial class AiHubUxSmoke
                 }).ToList();
                 Invoke(vm, "ApplyHistoricalAudit", new AuditResult
                 {
+                    RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
                     Timestamp = DateTime.UtcNow,
                     ScanStart = DateTime.UtcNow.AddDays(-2),
                     ScanEnd = DateTime.UtcNow,

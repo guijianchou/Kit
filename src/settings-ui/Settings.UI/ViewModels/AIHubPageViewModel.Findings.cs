@@ -16,7 +16,8 @@ public sealed partial class AIHubPageViewModel
 {
     /// <summary>
     /// Reconciles findings against the evidence actually reviewed. Complete AI reviews
-    /// may correct local interpretations, but cannot hide Critical or Error evidence.
+    /// may correct ordinary failure interpretations. Confirmed severe-impact evidence
+    /// retains its risk floor even when a complete review omits it.
     /// </summary>
     internal static List<AuditIssueEnhanced> MergeIssues(
         List<AuditIssueEnhanced> ruleIssues,
@@ -28,6 +29,8 @@ public sealed partial class AIHubPageViewModel
         var eventGroups = events.ToLookup(item => (item.EventId.ToString(CultureInfo.InvariantCulture), (item.LogName ?? string.Empty).ToUpperInvariant()));
         var ruleEvidence = ruleIssues.Distinct().ToDictionary(issue => issue, issue =>
             eventGroups[(issue.EventId, (issue.LogName ?? string.Empty).ToUpperInvariant())].Where(item => MatchesRule(item, issue)).ToArray());
+        var rulesByEvidence = ruleEvidence.SelectMany(entry => entry.Value.Select(item => (Evidence: item, Issue: entry.Key)))
+            .ToLookup(entry => entry.Evidence, entry => entry.Issue);
         var enhanced = new List<AuditIssueEnhanced>();
         var coveredIndices = new HashSet<int>();
         var validIssues = aiIssues.Where(issue => issue is not null && !string.IsNullOrWhiteSpace(issue.Title)
@@ -51,7 +54,7 @@ public sealed partial class AIHubPageViewModel
             var evidence = indices.Select(index => selected[index]).ToArray();
             finding.ObservedEventLevel = AuditRiskPolicy.MostSevereLevel(evidence);
             finding.Severity = AuditRiskPolicy.ApplySeverityFloor(finding.Severity, evidence);
-            var matchingRules = ruleIssues.Where(issue => evidence.Any(item => MatchesRule(item, issue))).ToList();
+            var matchingRules = evidence.SelectMany(item => rulesByEvidence[item]).Distinct().ToList();
             if (!replaceReviewedEvidence && matchingRules.Any(issue => issue.IsHigh))
             {
                 finding.Severity = "High";
@@ -76,9 +79,9 @@ public sealed partial class AIHubPageViewModel
                 bool reviewed = ConsumeEvidenceCount(reviewedCounts, item);
                 bool represented = reviewed && ConsumeEvidenceCount(references, item);
 
-                // A completed batch does not prove that the AI reported each observed
-                // failure. Rebuild only the remaining evidence so a partially cited
-                // group neither disappears nor duplicates its represented occurrences.
+                // A complete review can dismiss ordinary errors. Preserve confirmed
+                // severe impacts and evidence outside the input, without counting
+                // explicitly represented observations a second time.
                 if (!reviewed || (AuditRiskPolicy.RequiresHighRisk(item) && !represented))
                 {
                     retained.Add(item);
@@ -131,10 +134,7 @@ public sealed partial class AIHubPageViewModel
         return indices.ToArray();
     }
 
-    private static bool MatchesRule(SecurityEvent item, AuditIssue issue) =>
-        item.EventId.ToString(CultureInfo.InvariantCulture) == issue.EventId
-        && string.Equals(item.LogName, issue.LogName, StringComparison.OrdinalIgnoreCase)
-        && (string.IsNullOrEmpty(issue.Source) || string.Equals(item.ProviderName, issue.Source, StringComparison.OrdinalIgnoreCase));
+    private static bool MatchesRule(SecurityEvent item, AuditIssue issue) => AuditRuleEngine.MatchesEvidence(issue, item);
 
     /// <summary>
     /// Projects an AI finding onto the shape the page displays.

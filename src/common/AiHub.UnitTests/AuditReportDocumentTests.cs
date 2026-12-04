@@ -88,7 +88,7 @@ public sealed class AuditReportDocumentTests
     {
         using var fixture = new FixtureDirectory();
         var store = new AuditHistoryStorage(fixture.RootPath);
-        var scan = new AuditResult { Timestamp = DateTime.UtcNow, AnalysisOutcome = "pending" };
+        var scan = new AuditResult { RiskPolicyVersion = Kit.AIHubLib.Services.AuditRiskPolicy.CurrentVersion, Timestamp = DateTime.UtcNow, AnalysisOutcome = "pending" };
         var date = DateOnly.FromDateTime(scan.Timestamp.ToLocalTime());
         store.SaveResult(scan);
         var pending = await store.LoadPeriodReportDocumentAsync(date, TimeZoneInfo.Local, true);

@@ -119,7 +119,7 @@ public sealed partial class AIHubPageViewModel
         foreach (var entry in _auditRangeViews)
         {
             var report = entry.Value.Snapshot;
-            if (report.AnalysisOutcome == "ok" && HasPersistedAiAnalysis(report))
+            if (report.AnalysisOutcome == "ok" && HasPersistedAiAnalysis(report) && !RequiresRiskPolicyRefresh(report))
             {
                 _auditCompleteReports[(entry.Key, report.CollectionProfile ?? string.Empty)] = report;
             }
@@ -196,6 +196,7 @@ public sealed partial class AIHubPageViewModel
                     EventsScanned = selection.Events.Count,
                     Findings = findings,
                     HealthScore = HealthScoreCalculator.Calculate(findings),
+                    RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
                     SkippedChannels = selection.SkippedChannels,
                     LimitedChannels = selection.LimitedChannels,
                     EvidenceIncomplete = selection.HasMissingIntervals,
@@ -203,6 +204,7 @@ public sealed partial class AIHubPageViewModel
                     AnalysisOutcome = "skipped",
                 };
                 if (!fullRead && previousView is not null && HasPersistedAiAnalysis(previousView.Snapshot)
+                    && !RequiresRiskPolicyRefresh(previousView.Snapshot)
                     && previousView.Snapshot.CollectionProfile == profile
                     && SameAuditEvidence(previousView.Events, selection.Events)
                     && previousView.Snapshot.AiEvidenceFingerprint == AiHubAuditAnalysisService.CreateEvidenceFingerprint(selection.Events))
@@ -417,6 +419,7 @@ public sealed partial class AIHubPageViewModel
             AuditStatusText = "AIHub_AuditPeriod_CachedFormat".FormatLocalized("Showing cached evidence for {0} days ({1} events).", SelectedAuditRangeDays, view.Snapshot.EventsScanned);
         }
         RefreshAuditDetailText();
+        ApplyHistoricalRiskPolicyNotice(view.Snapshot);
         RefreshAuditActions();
     }
 
@@ -424,6 +427,7 @@ public sealed partial class AIHubPageViewModel
     {
         _knownAuditAnalysisScope = currentScope;
         _auditReportNeedsRefresh = HasAiReport && (!HasPersistedAiAnalysis(_auditOverviewSnapshot)
+            || RequiresRiskPolicyRefresh(_auditOverviewSnapshot)
             || string.IsNullOrEmpty(_auditOverviewSnapshot?.AiAnalysisScope)
             || !string.Equals(_auditOverviewSnapshot.AiAnalysisScope, currentScope, StringComparison.Ordinal));
         RefreshAuditActions();

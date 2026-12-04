@@ -148,6 +148,7 @@ public static class AiHubAuditAnalysisService
                     ReusedIssues = DeduplicateIssues(_originalPlan.ReusedIssues.Concat(_issues)),
                     UsedModel = JoinProvenance(_originalPlan.UsedModel, _checkpointModel),
                     UsedRoute = JoinProvenance(_originalPlan.UsedRoute, _checkpointRoute),
+                    PreserveBatchContext = _originalPlan.PreserveBatchContext || _completed.Count > 0,
                 };
                 return _activePlan;
             }
@@ -324,8 +325,9 @@ public static class AiHubAuditAnalysisService
                         validatedIssues.AddRange(batch.Issues.Select(packed.RestoreIssue).Select(plan.RestoreReference));
                         partialResults?.Report(new(DeduplicateIssues(validatedIssues), true, null) { ValidatedBatchCount = ++validatedBatchCount });
                     }
-                }, (batch, inputIds) => checkpoints.Stage(packed.RestoreBatch(batch), packed.ExpandReferences(inputIds))),
-                CreateAnalysisOptions(batchProgress),
+                }, (batch, inputIds) => checkpoints.Stage(packed.RestoreBatch(batch), packed.ExpandReferences(inputIds)),
+                    _ => packed.CreateIndependentBatchBoundaries(plan.CorrelatedContexts)),
+                CreateAnalysisOptions(batchProgress, plan),
                 cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             outcome = result.IsSuccess ? "ok" : result.HasPartialResult ? "partial" : "failed";
@@ -379,11 +381,12 @@ public static class AiHubAuditAnalysisService
         }
     }
 
-    internal static AiTaskOptions CreateAnalysisOptions(IProgress<AiTaskProgress>? progress) => new()
+    internal static AiTaskOptions CreateAnalysisOptions(IProgress<AiTaskProgress>? progress, AuditAnalysisPlan? plan = null) => new()
     {
         Language = Language,
         TimeoutSeconds = AnalysisTimeoutSeconds,
         BatchSize = AnalysisBatchSize,
+        BalanceBatchesForConcurrency = plan?.PreserveBatchContext != true,
         RouteTimeoutSeconds = AnalysisRouteTimeoutSeconds,
         AllowTimeoutFailover = false,
         Progress = progress,
@@ -518,10 +521,10 @@ public static class AiHubAuditAnalysisService
                     FailedBatches = _failed,
                     ElapsedMilliseconds = Math.Max(value.ElapsedMilliseconds, stopwatch.ElapsedMilliseconds),
                 };
-                string stage = value.Stage is "Prepare" or "Queue" or "Execute" or "Route" or "Failover" or "Validate" or "Failed" or "Cancelled" ? value.Stage : "Other";
+                string stage = value.Stage is "Prepare" or "Plan" or "Queue" or "Execute" or "Route" or "Failover" or "Validate" or "Failed" or "Cancelled" ? value.Stage : "Other";
                 string diagnostic = NetMapAiService.FormatRouteDiagnostic(value.StatusMessage);
                 string route = SafeFailureRoute(value.Route);
-                Logger.LogInfo($"AI audit progress: id={analysisId}, stage={stage}, batch={value.BatchIndex}, route={route}, batches={_completed}/{_total}, failed={_failed}, active={value.ActiveBatches}, queued={value.QueuedBatches}, elapsedMs={current.ElapsedMilliseconds}{(diagnostic.Length > 0 ? ", " + diagnostic : string.Empty)}");
+                Logger.LogInfo($"AI audit progress: id={analysisId}, stage={stage}, batch={value.BatchIndex}, route={route}, batches={_completed}/{_total}, workerLimit={value.WorkerConcurrencyLimit}, failed={_failed}, active={value.ActiveBatches}, queued={value.QueuedBatches}, elapsedMs={current.ElapsedMilliseconds}{(diagnostic.Length > 0 ? ", " + diagnostic : string.Empty)}");
                 progress?.Report(current with { StatusMessage = AiTaskProgressText.Summary(current, IsChinese) });
             }
         }
@@ -532,7 +535,8 @@ public static class AiHubAuditAnalysisService
     /// the input/output pair, plus semantic validation of the returned issues.
     /// </summary>
     internal static AiTaskSchema<EventAnalysisInput, AuditIssueContainer> CreateSchema(Action<AuditIssueContainer>? reportValidatedBatch = null,
-        Action<AuditIssueContainer, IReadOnlySet<string>>? checkpointValidatedBatch = null)
+        Action<AuditIssueContainer, IReadOnlySet<string>>? checkpointValidatedBatch = null,
+        Func<IReadOnlyList<EventAnalysisInput>, IReadOnlySet<int>>? getSafeBatchBoundaries = null)
     {
         return new AiTaskSchema<EventAnalysisInput, AuditIssueContainer>
         {
@@ -548,6 +552,7 @@ public static class AiHubAuditAnalysisService
                 return true;
             },
             ReportValidatedBatch = reportValidatedBatch,
+            GetSafeBatchBoundaries = getSafeBatchBoundaries,
 
             // Large event windows are split at the record and encoded-size limits,
             // and the engine rejects a multi-batch task whose schema cannot
@@ -698,6 +703,7 @@ public static class AiHubAuditAnalysisService
         }
         Append(configuration.SelectedKernel);
         Append(configuration.EnableSubagents.ToString(CultureInfo.InvariantCulture));
+        Append(configuration.MaxConcurrentAnalysis.ToString(CultureInfo.InvariantCulture));
         Append(configuration.MaxAgentsPerTask.ToString(CultureInfo.InvariantCulture));
         foreach (var target in configuration.Targets.OrderBy(target => target.Name, StringComparer.Ordinal))
         {
@@ -732,7 +738,7 @@ public static class AiHubAuditAnalysisService
         string taskPolicy = await policy.LoadTaskAgentsPolicyAsync(PluginId, TaskId, cancellationToken).ConfigureAwait(false);
         string taskSecurity = await policy.LoadTaskSecurityPolicyAsync(PluginId, TaskId, cancellationToken).ConfigureAwait(false);
         string configurationHash = CreateConfigurationFingerprint(new AiHubSettingsStore().Load());
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\0", "audit-v5-provenance", Language,
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\0", "audit-v7-contextual-risk", Language,
             configurationHash, globalPolicy, taskPolicy, taskSecurity))));
     }
 

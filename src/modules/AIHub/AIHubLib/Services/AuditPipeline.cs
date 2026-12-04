@@ -70,6 +70,7 @@ public sealed class AuditPipeline
 
         var result = new AuditResult
         {
+            RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
             Timestamp = DateTime.UtcNow,
             HealthScore = score,
             ScanStart = fromUtc,

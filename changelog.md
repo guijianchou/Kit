@@ -4,6 +4,15 @@
 
 ## English
 
+### 3.8.4 (2026-12-03)
+
+- **Audit risk correction (December 4 Debug revision):** separate Windows event level from audit risk, qualify rules by provider/log/event ID, and keep application/service failures separate. Stop regrading ordinary crashes and Search errors as High after AI review or history load, and stop interpreting Hyper-V event 15 as disk corruption. Preserve confirmed serious-impact evidence and unreviewed local failures. Mark reports from the old risk policy for re-audit and exclude them from current complete-review claims.
+
+- **NetMap MTR:** run up to eight ICMP probes concurrently and publish completed hops immediately in TTL order, so silent earlier hops no longer delay downstream route and map updates. Retain the 24-hop limit, 1,500 ms probe timeout, cumulative statistics and one active sampling round. Cancel and drain probes beyond the nearest reached destination, and keep unfinished rows out of packet-loss counts.
+- **AI scan scheduling:** balance independent evidence groups across the configured host-managed workers while preserving same-source events, nearby occurrence times and known cross-source findings. Keep packed records and evidence IDs intact, retain task deadlines, cancellation and provenance checks, and report planned worker limits and actual queue/activity counts. The selected model and effort remain unchanged; Codex native delegation remains disabled.
+- **Policies and maintenance:** update the runtime security-audit `AGENTS.md` template to v5 with bounded worker responsibilities and concise supported findings. Migrate only exact shipped defaults and preserve customized policies. Document scan diagnostics, related-evidence boundaries and NetMap cancellation/statistics checks in contributor guidance.
+- **Performance limits:** densely related evidence can still require one worker. AI scan speed depends on the available independent groups and model latency; parallel scheduling does not guarantee a speedup for every scan.
+
 ### 3.8.3 (2026-12-01)
 
 - **Loading follow-up:** defer the AI Hub history calendar and directory summaries until opened, batch restored findings, and warm the unused analysis tab only after input is idle. Present retained UDPtest rows before applying hidden measurements and redrawing charts.
@@ -1102,6 +1111,15 @@ Consolidates the changes developed in 3.6.4–3.6.8 since the 3.6.3 release.
 ## 中文
 
 ## 更新日志
+
+### 3.8.4（2026-12-03）
+
+- **审计风险纠正（12 月 4 日 Debug 修订）**：区分 Windows 事件等级与审计风险，联合校验提供者、日志和事件编号，分开不同应用或服务故障。AI 审核与历史加载不再把普通崩溃、Search 错误自动抬成 High，也不再把 Hyper-V 事件 15 当作磁盘损坏。保留确认的严重影响及未审核的本地故障证据；旧风险策略报告提示重新审计，不作为现行完整审核证明。
+
+- **NetMap MTR：**最多同时运行八个 ICMP 探针，已完成的跳立即按 TTL 顺序回填，前面的静默跳不再阻塞下游路径和地图更新。保留 24 跳上限、单探针 1500 ms 超时、累计统计及单轮采样；到达较近目标后取消并等待更高 TTL 探针退出，尚未完成的行不计入丢包。
+- **AI 扫描调度：**在配置允许的宿主 worker 之间平衡独立证据组，同时保留同来源事件、相近发生时间及已知跨来源问题的共同上下文。完整压缩记录和证据编号不变，保留任务期限、取消及来源校验，并记录计划并发上限与实际排队/活动数量。模型与推理档位保持用户配置，Codex 原生委派仍关闭。
+- **策略与维护：**运行时安全审计 `AGENTS.md` 模板升级到 v5，明确 worker 的证据边界及精简的有效发现要求；仅迁移精确匹配的内置默认版本，保留自定义策略。开发指引补充扫描耗时诊断、关联证据分片边界及 NetMap 取消/统计检查。
+- **性能限制：**关联密集的证据仍可能需要单个 worker 分析。AI 扫描速度取决于可独立处理的证据组和模型延迟，并行调度不保证每次扫描都提速。
 
 ### 3.8.3（2026-12-01）
 

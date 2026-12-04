@@ -202,6 +202,7 @@ internal static class AuditReportArchiveStorage
             scans[result.Timestamp] = new AuditArchiveScan
             {
                 Timestamp = result.Timestamp, HealthScore = result.HealthScore,
+                RiskPolicyVersion = result.RiskPolicyVersion,
                 AnalysisOutcome = result.AnalysisOutcome?.Length > 32 ? "partial" : result.AnalysisOutcome,
                 UsedModel = result.UsedModel?.Length > 256 ? result.UsedModel[..256] : result.UsedModel ?? string.Empty,
                 IncompleteLogs = result.EvidenceIncomplete || result.SkippedChannels?.Count > 0 || result.LimitedChannels?.Count > 0,

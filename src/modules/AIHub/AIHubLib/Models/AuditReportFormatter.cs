@@ -57,6 +57,10 @@ internal static class AuditReportFormatter
         {
             text.AppendLine(chinese ? "对比时段没有记录，无法判断变化。" : "No recorded baseline; change cannot be determined.");
         }
+        else if (report.Coverage.LegacyRiskPolicyScans > 0)
+        {
+            text.AppendLine(chinese ? "记录使用不同风险分级规则；重审前不比较等级升降。" : "Saved records include older risk policies; severity changes are not compared before reassessment.");
+        }
         else
         {
             int recurring = report.Issues.Count(issue => issue.SeenPreviously);
@@ -68,7 +72,9 @@ internal static class AuditReportFormatter
         if (report.NotObservedAgain > 0)
             text.AppendLine(chinese ? $"此前 {report.NotObservedAgain} 类问题未在本期快照中出现，不能据此判定已解决。" : $"{report.NotObservedAgain} previous issue groups were not observed again; this does not establish resolution.");
         double score = report.Days.Average(day => day.HealthScore);
-        text.AppendLine(chinese ? $"平均健康分：{score:0.#}/100（仅作扫描记录摘要）。" : $"Average health score: {score:0.#}/100 (a summary of recorded scans only).");
+        text.AppendLine(report.CurrentCoverage.LegacyRiskPolicyScans > 0
+            ? chinese ? $"历史健康分均值：{score:0.#}/100（包含旧风险规则，不代表现行评估）。" : $"Archived health score average: {score:0.#}/100 (includes older risk policies; not a current assessment)."
+            : chinese ? $"平均健康分：{score:0.#}/100（仅作扫描记录摘要）。" : $"Average health score: {score:0.#}/100 (a summary of recorded scans only).");
         if (report.CanCompareScores)
         {
             text.AppendLine(chinese ? $"同口径扫描较对比期平均分：{score - report.PreviousDays.Average(day => day.HealthScore):+0.#;-0.#;0} 分；分数变化不证明问题已修复。"
@@ -120,6 +126,11 @@ internal static class AuditReportFormatter
         {
             text.AppendLine(chinese ? $"本期及对比期有 {report.Coverage.UnknownWindowScans} 次扫描缺少有效的范围元数据，无法重建完整时间覆盖。"
                 : $"{report.Coverage.UnknownWindowScans} current/baseline scans lack valid window metadata; complete time coverage cannot be reconstructed.");
+        }
+        if (report.Coverage.LegacyRiskPolicyScans > 0)
+        {
+            text.AppendLine(chinese ? $"本期及对比期有 {report.Coverage.LegacyRiskPolicyScans} 次扫描使用旧风险规则；原分级保留为历史记录，不计作现行 AI 审计完成证明，比较前需重审。"
+                : $"{report.Coverage.LegacyRiskPolicyScans} current/baseline scans use an older risk policy. Original grades remain historical records, not completed current-policy AI assessments; reassess before comparison.");
         }
         if (report.Coverage.MixedWindows)
         {
@@ -179,6 +190,8 @@ internal static class AuditReportFormatter
         {
             var finding = issue.Latest;
             text.AppendLine().AppendLine(CultureInfo.CurrentCulture, $"[{Risk(finding, chinese)}] {Title(finding, chinese)}");
+            if (issue.LegacyRiskPolicy)
+                text.AppendLine(chinese ? "历史分级：使用旧风险规则，需重新审查原始证据。" : "Archived grade: an older risk policy was used; reassess the original evidence.");
             text.AppendLine(chinese ? $"在 {issue.ObservedDays} 个扫描日期观察 · 单次最多 {issue.PeakOccurrences} 次 · {finding.LogName}/{finding.EventId}"
                 : $"Observed on {issue.ObservedDays} scan dates · peak {issue.PeakOccurrences} per snapshot · {finding.LogName}/{finding.EventId}");
             text.AppendLine((chinese ? "事实：" : "Evidence: ") + OrUnknown(Local(finding.Description, finding.DescriptionZh, chinese), chinese));

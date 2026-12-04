@@ -26,6 +26,7 @@ public sealed class AuditArchiveDay
     {
         Timestamp = scan.Timestamp,
         HealthScore = scan.HealthScore,
+        RiskPolicyVersion = scan.RiskPolicyVersion,
         AnalysisOutcome = scan.AnalysisOutcome,
         UsedModel = scan.UsedModel,
         ScanStart = scan.ScanStart,
@@ -49,6 +50,7 @@ public sealed class AuditArchiveScan
 {
     public DateTime Timestamp { get; set; }
     public int HealthScore { get; set; }
+    public int RiskPolicyVersion { get; set; }
     public string? AnalysisOutcome { get; set; }
     public string UsedModel { get; set; } = string.Empty;
     public bool IncompleteLogs { get; set; }

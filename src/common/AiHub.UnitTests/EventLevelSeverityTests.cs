@@ -22,15 +22,14 @@ public sealed class EventLevelSeverityTests
         => new(id, log, provider, level, DateTime.UtcNow, message);
 
     [TestMethod]
-    public void LevelOneCriticalOutranksError()
+    public void UnknownCriticalEventNeedsAssessmentWithoutInventingHighRisk()
     {
-        // Both levels have a High floor; the original level still prioritizes Critical.
         var issues = AuditRuleEngine.Analyze(new List<SecurityEvent> { Ev(9999, "UnknownProvider", 1) });
 
         Assert.AreEqual(1, issues.Count);
-        Assert.IsTrue(
-            issues[0].IsHigh || string.Equals(issues[0].Severity, "Critical", StringComparison.OrdinalIgnoreCase),
-            $"Level 1 must not rank below High; got '{issues[0].Severity}'.");
+        Assert.AreEqual("Medium", issues[0].Severity);
+        Assert.AreEqual(1, issues[0].ObservedEventLevel);
+        StringAssert.Contains(issues[0].RootCause, "unknown");
     }
 
     [TestMethod]
@@ -81,24 +80,21 @@ public sealed class EventLevelSeverityTests
     }
 
     [TestMethod]
-    public void CriticalEventIsNotDowngradedByItsRule()
+    public void ApplicationCrashKeepsApplicationRiskEvenWhenMarkedCritical()
     {
-        // The rule table classifies some event IDs as Medium or Low for guidance purposes.
-        // The Windows level still states how serious the event was, so a Critical event must
-        // never surface as Medium or Low.
-        var issues = AuditRuleEngine.Analyze(new List<SecurityEvent> { Ev(1000, "Application Error", 1) });
+        var issues = AuditRuleEngine.Analyze(new List<SecurityEvent> { Ev(1000, "Application Error", 1, "Application") });
 
         Assert.AreEqual(1, issues.Count);
-        Assert.IsTrue(issues[0].IsHigh, $"A Critical-level event must rank High; got '{issues[0].Severity}'.");
+        Assert.AreEqual("Medium", issues[0].Severity);
+        Assert.AreEqual(1, issues[0].ObservedEventLevel);
     }
 
     [TestMethod]
-    public void ErrorEventHasHighRiskFloor()
+    public void ApplicationErrorHasNoAutomaticHighRiskFloor()
     {
-        // Event-specific interpretation cannot lower Windows Error below High.
-        var issues = AuditRuleEngine.Analyze(new List<SecurityEvent> { Ev(1000, "Application Error", 2) });
+        var issues = AuditRuleEngine.Analyze(new List<SecurityEvent> { Ev(1000, "Application Error", 2, "Application") });
 
-        Assert.IsTrue(issues[0].IsHigh, "Error-level events must be High risk.");
+        Assert.AreEqual("Medium", issues[0].Severity);
         Assert.AreEqual(2, issues[0].ObservedEventLevel);
     }
 
@@ -109,7 +105,7 @@ public sealed class EventLevelSeverityTests
         foreach (var ordered in new[] { events, events.Reverse().ToArray() })
         {
             var issue = AuditRuleEngine.Analyze(ordered).Single();
-            Assert.IsTrue(issue.IsHigh);
+            Assert.AreEqual("Low", issue.Severity);
             Assert.AreEqual(2, issue.ObservedEventLevel);
             Assert.AreEqual(2, issue.Occurrences);
         }
@@ -118,9 +114,10 @@ public sealed class EventLevelSeverityTests
     [TestMethod]
     public void CriticalObservationPrecedesFrequentErrorFindings()
     {
-        var events = Enumerable.Range(0, 30).Select(_ => Ev(1000, "Application Error", 2)).Append(Ev(41, "Microsoft-Windows-Kernel-Power", 1)).ToArray();
+        var events = Enumerable.Range(0, 30).Select(_ => Ev(1000, "Application Error", 2, "Application")).Append(Ev(41, "Microsoft-Windows-Kernel-Power", 1)).ToArray();
         var issues = AuditRuleEngine.Analyze(events);
-        Assert.IsTrue(issues.All(issue => issue.IsHigh));
+        Assert.AreEqual(1, issues.Count(issue => issue.IsHigh));
+        Assert.AreEqual("Medium", issues.Single(issue => issue.EventId == "1000").Severity);
         Assert.AreEqual("41", issues[0].EventId);
         Assert.AreEqual(1, issues[0].ObservedEventLevel);
     }
@@ -149,6 +146,20 @@ public sealed class EventLevelSeverityTests
         Assert.IsNull(AuditRiskPolicy.MostSevereLevel(events));
         Assert.IsNull(AuditRiskPolicy.MostSevereLevel([]));
         Assert.AreEqual("Low", AuditRiskPolicy.ApplySeverityFloor("Low", events));
+    }
+
+    [TestMethod]
+    public void EvidenceRetentionAndHighRiskAreDifferentDecisions()
+    {
+        var error = Ev(1000, "Application Error", 2, "Application");
+        Assert.IsTrue(AuditRiskPolicy.ShouldRetainEvidence(error));
+        Assert.IsFalse(AuditRiskPolicy.RequiresHighRisk(error));
+        Assert.AreEqual("Low", AuditRiskPolicy.ApplySeverityFloor("Low", [error]));
+        var shutdown = Ev(41, "Microsoft-Windows-Kernel-Power", 4);
+        Assert.IsTrue(AuditRiskPolicy.ShouldRetainEvidence(shutdown));
+        Assert.IsTrue(AuditRiskPolicy.RequiresHighRisk(shutdown));
+        Assert.AreEqual("High", AuditRiskPolicy.ApplySeverityFloor("Low", [shutdown]));
+        Assert.IsFalse(AuditRiskPolicy.ShouldRetainEvidence(Ev(9999, "UnknownProvider", 3)));
     }
 
     [TestMethod]

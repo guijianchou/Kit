@@ -12,12 +12,13 @@ public static class AuditRemediationCatalog
         ArgumentNullException.ThrowIfNull(finding);
         if (finding.RemediationPlan?.HasContent == true) return finding.RemediationPlan;
         string provider = (string.IsNullOrWhiteSpace(finding.Source) ? finding.Affected : finding.Source) ?? string.Empty;
-        bool Provider(string name) => provider.Contains(name, StringComparison.OrdinalIgnoreCase);
+        bool Source(string log, params string[] names) => string.Equals(finding.LogName, log, StringComparison.OrdinalIgnoreCase)
+            && Array.Exists(names, name => string.Equals(provider, name, StringComparison.OrdinalIgnoreCase));
         bool Mentions(string value) => (finding.Title?.Contains(value, StringComparison.OrdinalIgnoreCase) ?? false)
             || (finding.Description?.Contains(value, StringComparison.OrdinalIgnoreCase) ?? false);
         int.TryParse(finding.EventId, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id);
 
-        if ((id == 41 && Provider("Kernel-Power")) || (id == 6008 && Provider("EventLog")))
+        if ((id == 41 && Source("System", "Microsoft-Windows-Kernel-Power")) || (id == 6008 && Source("System", "EventLog")))
         {
             return Plan(
                 ("Open Reliability Monitor (Win+R → perfmon /rel) at the recorded shutdown time; compare Windows failures with any crash dump listed in the event.", "按 Win+R 输入 perfmon /rel，定位本条异常关机时间，查看 Windows 故障记录及事件中记载的转储文件。",
@@ -27,7 +28,7 @@ public static class AuditRemediationCatalog
                 ("Repeat the workload that preceded the restart. Check for another unexpected restart and a new matching event/dump; retain the timestamp and stop code if it recurs.", "重现之前触发重启的工作负载，检查是否再次异常重启及产生新事件/转储；复发时保留时间和停止代码。"));
         }
 
-        if (id == 1000 && Provider("Application Error") && (Mentions("AUDIODG.EXE") || Mentions("NahimicAPO")))
+        if (id == 1000 && Source("Application", "Application Error") && (Mentions("AUDIODG.EXE") || Mentions("NahimicAPO")))
         {
             return Plan(
                 ("Open Reliability Monitor (perfmon /rel) and confirm the recorded application is AUDIODG.EXE or its faulting module is an audio effects component. Record the module and driver versions; reproduce the same playback or microphone scenario with Settings → System → Sound → affected device → Audio enhancements set to Off.",
@@ -42,7 +43,7 @@ public static class AuditRemediationCatalog
                  "在同一设备重复原播放/录音任务，检查音质和新增 AUDIODG/应用错误记录；在相同工作负载下对照两种设置后再归因。"));
         }
 
-        if (id is 1000 or 1002 && (Provider("Application Error") || Provider("Application Hang")))
+        if ((id == 1000 && Source("Application", "Application Error")) || (id == 1002 && Source("Application", "Application Hang")))
         {
             return Plan(
                 ("Open Reliability Monitor → the application's failure → View technical details. Record the application version, faulting module and exception code; compare with the action that triggered the failure.", "打开可靠性监视器 → 对应应用故障 → 查看技术详细信息，记录应用版本、故障模块及异常代码，并核对触发故障的操作。",
@@ -52,7 +53,7 @@ public static class AuditRemediationCatalog
                 ("Repeat the original action several times using the same data. Confirm the application completes normally and no new matching crash/hang entry appears during those attempts.", "用相同数据多次重复原操作，确认应用正常完成，并核对这些尝试期间没有新的同类崩溃/挂起记录。"));
         }
 
-        if (id == 1001 && (Provider("BugCheck") || Provider("WER-SystemErrorReporting")))
+        if (id == 1001 && Source("System", "BugCheck", "Microsoft-Windows-WER-SystemErrorReporting"))
         {
             return Plan(
                 ("Open this event's General/Details tabs and record the stop code and dump path. Open that existing dump in WinDbg and compare its failing stack with recent driver or hardware changes.", "在该事件的“常规/详细信息”中记录停止代码和转储路径，用 WinDbg 打开实际存在的对应转储，比较故障栈与近期驱动/硬件变动。",
@@ -62,7 +63,7 @@ public static class AuditRemediationCatalog
                 ("Repeat the original workload and compare any new stop code and dump. A quiet idle period alone is not evidence that the original failure is fixed.", "重现原工作负载并比较新出现的停止代码与转储；仅空闲一段时间无报错，不能证明原故障已修复。"));
         }
 
-        if (Provider("Service Control Manager") && id is 7000 or 7001 or 7022 or 7023 or 7024 or 7031 or 7034 or 7026)
+        if (Source("System", "Service Control Manager") && id is 7000 or 7001 or 7022 or 7023 or 7024 or 7031 or 7034 or 7026)
         {
             return Plan(
                 ("Open this event and note the exact service/driver and error code. In Services (Win+R → services.msc), open that service's Properties → Dependencies and Log On; check dependency status without changing it.", "打开本条事件，记录具体服务/驱动名称和错误码；在 Win+R → services.msc 中打开该服务的属性，查看“依存关系”和“登录”，先确认依赖状态。",
@@ -72,7 +73,7 @@ public static class AuditRemediationCatalog
                 ("Exercise the feature that uses the service, then verify its expected state in Services and check for new events with the same service name and error code.", "实际使用依赖该服务的功能，再确认服务处于预期状态，检查是否新增相同服务名和错误码的事件。"));
         }
 
-        if (Provider("Service Control Manager") && id is 7040 or 7045)
+        if (Source("System", "Service Control Manager") && id is 7040 or 7045)
         {
             return Plan(
                 ("Read the service name, executable path, account and startup type in the event. Compare the timestamp with a software install/update you initiated; inspect the executable's publisher in Properties → Digital Signatures.", "读取事件中的服务名、程序路径、账户和启动类型，核对同一时间是否有你主动安装/更新的软件，并在程序属性 → 数字签名中查看发布者。",
@@ -82,7 +83,7 @@ public static class AuditRemediationCatalog
                 ("Confirm the expected application still works and compare the service's path/account with the intended configuration. Review any subsequent unexpected installation or startup-type changes.", "确认预期应用仍正常工作，核对服务路径/账户与预期配置一致，并检查后续是否再发生无法解释的安装或启动类型变更。"));
         }
 
-        if (id == 10016 && Provider("DistributedCOM"))
+        if (id == 10016 && Source("System", "Microsoft-Windows-DistributedCOM", "DCOM"))
         {
             return Plan(
                 ("Compare this DistributedCOM event's timestamp with a real application failure in Reliability Monitor. Check whether the named application can be opened and its affected feature used normally.", "将本条 DistributedCOM 事件时间与可靠性监视器中的实际应用故障对照，并实际打开对应应用、使用受影响功能。",
@@ -92,7 +93,7 @@ public static class AuditRemediationCatalog
                 ("Validate the original application scenario. Continued 10016 logging without a matching failure is not a failed repair and does not require escalating permissions.", "验证原应用场景；若功能正常，10016 继续记录不等于修复失败，也不需要提升权限。"));
         }
 
-        if (id == 1014 && Provider("DNS"))
+        if (id == 1014 && Source("System", "Microsoft-Windows-DNS-Client"))
         {
             return Plan(
                 ("Read the affected hostname in this event. During the same network/VPN/proxy configuration, open Command Prompt and use nslookup with that exact hostname; inspect the DNS servers in Settings → Network & internet → active adapter.", "读取事件中的域名；保持相同网络/VPN/代理配置，在命令提示符用 nslookup 加该真实域名检查解析，并在设置 → 网络和 Internet → 当前适配器中查看 DNS 服务器。",
@@ -102,7 +103,7 @@ public static class AuditRemediationCatalog
                 ("Resolve the same hostname repeatedly and retry the original application on the same connection. Compare both lookup results and new 1014 events; a browser's cached page is not sufficient verification.", "在同一连接上多次解析原域名并重试原应用，同时检查解析结果和新增 1014 事件；仅缓存网页能打开不能作为验证。"));
         }
 
-        if (id == 219 && Provider("Kernel-PnP"))
+        if (id == 219 && Source("System", "Microsoft-Windows-Kernel-PnP"))
         {
             return Plan(
                 ("Find the device instance path in the event. In Device Manager → device Properties → Details → Device instance path, match that device and read its General status and Driver version.", "在事件中找到设备实例路径，在设备管理器 → 设备属性 → 详细信息 → 设备实例路径中匹配该设备，读取“常规”状态和驱动版本。",
@@ -112,7 +113,9 @@ public static class AuditRemediationCatalog
                 ("Reboot only if requested, exercise the device, and check both Device Manager status and new events for the same instance path.", "仅在要求时重启，实际使用该设备，并核对设备状态及相同实例路径的新事件。"));
         }
 
-        if ((Provider("Disk") || Provider("Ntfs") || Provider("storahci") || Provider("stornvme")) && id is 7 or 51 or 55 or 129 or 153)
+        if ((id is 7 or 11 or 15 or 51 or 153 && Source("System", "disk"))
+            || (id == 55 && Source("System", "Ntfs", "Microsoft-Windows-Ntfs"))
+            || (id == 129 && Source("System", "storahci", "stornvme", "iaStorA", "iaStorAC")))
         {
             return Plan(
                 ("Read the disk/volume identity and error from the event, then match it in Disk Management. Check the drive's health report using the manufacturer's tool and look for matching errors during the affected workload.", "读取事件中的磁盘/卷标识及错误，在磁盘管理中匹配设备；用厂商工具检查健康信息，并核对受影响工作负载期间是否出现相同错误。",
@@ -122,7 +125,7 @@ public static class AuditRemediationCatalog
                 ("After the chosen repair, repeat a modest version of the original workload and check the same device's health and error log. Continued errors require hardware/controller investigation.", "处理后以适度负载复测原场景，检查同一设备健康状态和错误日志；持续报错时继续排查硬件/控制器。"));
         }
 
-        if (string.Equals(finding.LogName, "Security", StringComparison.OrdinalIgnoreCase) && id is 4625 or 4740)
+        if (Source("Security", "Microsoft-Windows-Security-Auditing") && id is 4625 or 4740)
         {
             return Plan(
                 ("In Event Viewer → Windows Logs → Security, inspect this event's account, logon type, source address/workstation and status/substatus. Compare its time with your own sign-ins or a known scheduled task.", "在事件查看器 → Windows 日志 → 安全中查看该事件的账户、登录类型、源地址/工作站和状态/子状态，并与自己的登录或已知计划任务时间对照。",

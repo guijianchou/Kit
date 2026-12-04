@@ -592,7 +592,13 @@ public sealed partial class TaskAiEngine : IAiTaskEngine
             }
 
             int batchSize = options.BatchSize > 0 ? options.BatchSize : DynamicBatcher.CalculateBatchSize(items.Count, main.Effort);
-            var batches = DynamicBatcher.CreateBatches(prepared, batchSize, item => item.Size, 96_000).ToList();
+            bool useSubagents = config.EnableSubagents && options.EnableSubagents != false;
+            int requestConcurrency = useSubagents
+                ? Math.Min(Math.Clamp(config.MaxConcurrentAnalysis, 1, 4), Math.Clamp(config.MaxAgentsPerTask, 1, 4))
+                : 1;
+            var batches = PlanBatches(prepared, batchSize, requestConcurrency,
+                options.BalanceBatchesForConcurrency && schema.MergeBatches is not null,
+                options.BalanceBatchesForConcurrency ? schema.GetSafeBatchBoundaries?.Invoke(items) : null);
             bool trackCodex = string.Equals(config.SelectedKernel, AiKernelCatalog.Codex, StringComparison.OrdinalIgnoreCase);
             if (trackCodex)
             {
@@ -616,6 +622,14 @@ public sealed partial class TaskAiEngine : IAiTaskEngine
             {
                 return Failure<TOutput>(AiErrorCode.InvalidPayload, stopwatch);
             }
+
+            ReportProgress(new AiTaskProgress("Plan", string.Empty, 0, batches.Count)
+            {
+                Activity = "queued",
+                QueuedBatches = batches.Count,
+                WorkerConcurrencyLimit = Math.Min(requestConcurrency, batches.Count),
+                ElapsedMilliseconds = stopwatch.ElapsedMilliseconds,
+            });
 
             string jsonSchema = schema.OutputTypeInfo.GetJsonSchemaAsNode().ToJsonString();
             string language = options.Language.Equals("zh-CN", StringComparison.OrdinalIgnoreCase) || options.Language.Equals("zh", StringComparison.OrdinalIgnoreCase) ? "zh-CN" : "en-US";
@@ -691,6 +705,7 @@ public sealed partial class TaskAiEngine : IAiTaskEngine
                             FailedBatches = failedBatches.Count(value => value),
                             ActiveBatches = activeBatches.Count(value => value),
                             QueuedBatches = Enumerable.Range(0, batches.Count).Count(index => !finishedBatches[index] && !activeBatches[index]),
+                            WorkerConcurrencyLimit = Math.Min(requestConcurrency, batches.Count),
                             BatchIndex = batchIndex + 1,
                             Route = route,
                             Activity = activity,
@@ -1089,11 +1104,6 @@ public sealed partial class TaskAiEngine : IAiTaskEngine
             // assigned before partitioning, so workers cannot reinterpret another shard.
             // Capacity is borrowed while idle; admission fairly serves other requests
             // as running attempts finish, without interrupting validated work.
-            bool useSubagents = config.EnableSubagents && options.EnableSubagents != false;
-            int requestConcurrency = useSubagents
-                ? Math.Min(Math.Clamp(config.MaxConcurrentAnalysis, 1, 4), Math.Clamp(config.MaxAgentsPerTask, 1, 4))
-                : 1;
-
             var results = new AiTaskResult<TOutput>[batches.Count];
             await Parallel.ForEachAsync(Enumerable.Range(0, batches.Count),
                 new ParallelOptions { MaxDegreeOfParallelism = requestConcurrency },

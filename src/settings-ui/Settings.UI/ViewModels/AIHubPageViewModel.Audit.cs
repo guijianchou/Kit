@@ -66,7 +66,7 @@ public sealed partial class AIHubPageViewModel
             _auditProgress.Reset();
         }
         _auditWasDeepAnalysis = true;
-        _retainingAiReport = HasAiReport && !_fluentAiReportPartial;
+        _retainingAiReport = HasAiReport && !_fluentAiReportPartial && !RequiresRiskPolicyRefresh(snapshot);
         _auditIncomplete = false;
         _lastAuditAnalysisAttempt = string.Empty;
         if (!_retainingAiReport)
@@ -332,7 +332,9 @@ public sealed partial class AIHubPageViewModel
     {
         var presentation = DescribeAuditOutcome(aiOutcome, skippedChannels.Count > 0);
         string message = presentation.ResourceKey.GetLocalizedOrFallback(presentation.Fallback);
-        message += "AIHub_FinishAudit_ScoreAndFindingsFormat".FormatLocalized(" Health score {0}/100; {1} finding(s).", score, findingCount);
+        message += HasCurrentAuditRisk
+            ? "AIHub_FinishAudit_ScoreAndFindingsFormat".FormatLocalized(" Health score {0}/100; {1} finding(s).", score, findingCount)
+            : PreferChinese() ? " 当前风险待重新评估。" : " Current risk needs reassessment.";
         if (skippedChannels.Count > 0)
         {
             message += "AIHub_FinishAudit_SkippedChannelsFormat".FormatLocalized(" Could not read: {0}.", string.Join(", ", skippedChannels));
@@ -481,6 +483,7 @@ public sealed partial class AIHubPageViewModel
         OnPropertyChanged(nameof(ShowEmptyIssues));
         OnPropertyChanged(nameof(ShowNoFilterMatches));
         OnPropertyChanged(nameof(HasAuditData));
+        OnPropertyChanged(nameof(HasCurrentAuditRisk));
         OnPropertyChanged(nameof(HealthScoreText));
         OnPropertyChanged(nameof(HasFindingFilters));
         OnPropertyChanged(nameof(OverviewLabel));
@@ -648,6 +651,7 @@ public sealed partial class AIHubPageViewModel
 
         RebuildSections();
         RestorePersistedAiReport(history);
+        ApplyHistoricalRiskPolicyNotice(history);
         int historicalDays = AuditSummary.From(history).RangeDays ?? 0;
         if (historicalDays is 2 or 7 or 30)
         {

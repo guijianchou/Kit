@@ -47,6 +47,8 @@ public sealed class AuditAnalysisCacheTests
         var next = cache.Prepare("policy", ["b", "c"], ["app", "network"], false);
         CollectionAssert.AreEqual(new[] { 0 }, next.RequestedIndices);
         Assert.AreEqual("item-000002", next.ReusedIssues.Single().EventRef);
+        CollectionAssert.AreEquivalent(new[] { "system", "app" }, next.CorrelatedContexts.Single(),
+            "The planner must retain the existing finding's entire source relationship.");
     }
 
     [TestMethod]
@@ -170,6 +172,9 @@ public sealed class AuditAnalysisCacheTests
             [time.AddHours(1), time, time], ["Storage failure affecting editor.exe.", string.Empty, string.Empty]);
         CollectionAssert.AreEqual(new[] { 0, 1 }, next.RequestedIndices);
         Assert.AreEqual("item-000003", next.ReusedIssues.Single().EventRef);
+        CollectionAssert.AreEquivalent(new[] { "app", "disk" }, next.CorrelatedContexts.Single(),
+            "Only the affected identifier's complete source relationship may constrain new worker boundaries.");
+        Assert.IsFalse(next.PreserveBatchContext, "Existing history can still balance independent evidence groups.");
     }
 
     [TestMethod]

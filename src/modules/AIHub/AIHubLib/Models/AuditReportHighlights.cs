@@ -22,13 +22,17 @@ public sealed record AuditReportHighlights(
         int high = stability.Count(issue => issue.Latest.IsHigh);
         int recurring = stability.Count(issue => issue.ObservedDays > 1 || issue.SeenPreviously);
         bool limited = report.Days.Count < totalDays || report.ArchiveUnavailable || report.CurrentHistoryIncomplete || report.IncompleteDays > 0
-            || report.CurrentCoverage.UnknownWindowScans > 0 || report.CurrentCoverage.UnknownCollectionScans > 0;
+            || report.CurrentCoverage.UnknownWindowScans > 0 || report.CurrentCoverage.UnknownCollectionScans > 0
+            || report.CurrentCoverage.LegacyRiskPolicyScans > 0;
         string assessment = report.Days.Count == 0 ? L("Stability cannot be assessed", "暂无证据判断系统稳定性")
+            : report.CurrentCoverage.LegacyRiskPolicyScans > 0 ? L("Saved risk grades need reassessment", "历史风险分级需要重新审查")
             : high > 0 ? L("Priority stability signals need verification", "发现需优先核实的稳定性异常")
             : stability.Length > 0 ? L("Stability signals need follow-up", "发现需持续跟进的稳定性异常")
             : limited ? L("Evidence is insufficient to assess stability", "观察证据不足，无法确认系统稳定性")
             : L("No explicit stability signals in saved observations", "已保存观察未见明确的稳定性异常");
         string assessmentDetail = report.Days.Count == 0 ? L("No saved audits in this period.", "此时段没有保存的审计记录。")
+            : report.CurrentCoverage.LegacyRiskPolicyScans > 0 ? L("Some saved grades used an older risk policy. Original findings remain visible, but those grades and scores are not a current assessment.",
+                "部分保存分级使用旧风险规则。原始发现继续保留，但这些等级和健康分不代表现行评估。")
             : stability.Length > 0 ? L($"{stability.Length} stability-related issue groups · {high} high priority · {recurring} observed repeatedly. Verify the recorded symptoms and affected components first.",
                 $"稳定性相关问题 {stability.Length} 组 · 高优先级 {high} 组 · 重复观察 {recurring} 组。优先核实记录中的异常表现与受影响组件。")
             : L("Other issue categories remain in the priority list. A health score alone cannot establish system stability.",
@@ -42,6 +46,10 @@ public sealed record AuditReportHighlights(
         if (report.CurrentCoverage.UnknownWindowScans > 0 || report.CurrentCoverage.UnknownCollectionScans > 0)
         {
             coverageSummary += L(" · Collection coverage unknown", " · 采集范围不明");
+        }
+        if (report.CurrentCoverage.LegacyRiskPolicyScans > 0)
+        {
+            coverageSummary += L($" · {report.CurrentCoverage.LegacyRiskPolicyScans} scans use an older risk policy", $" · {report.CurrentCoverage.LegacyRiskPolicyScans} 次扫描使用旧风险规则");
         }
         var coverage = new List<string>
         {
@@ -59,6 +67,11 @@ public sealed record AuditReportHighlights(
         {
             coverage.Add(L("Retained history cannot reconstruct all observations. Stability cannot be assured from this report.",
                 "保留的历史不能重建全部观察，不能由此保证系统稳定。"));
+        }
+        if (report.Coverage.LegacyRiskPolicyScans > 0)
+        {
+            coverage.Add(L("Older risk grades are retained as historical records and excluded from completed current-policy AI audit counts. Reassess the original evidence before comparing grades or scores.",
+                "旧风险分级作为历史档案保留，不计作现行规则下已完成的 AI 审计。比较等级或健康分前需重新审查原始证据。"));
         }
         if (report.CurrentCoverage.SkippedChannels.Count > 0)
         {
@@ -102,6 +115,7 @@ public sealed record AuditReportHighlights(
         int again = report.Issues.Count(issue => issue.SeenPreviously);
         int raised = report.Issues.Count(issue => issue.SeenPreviously && Severity(issue.Latest) > issue.PreviousPeakSeverity);
         string changes = report.PreviousDays.Count == 0 ? L("No recorded baseline; change cannot be determined.", "对比时段没有记录，无法判断变化。")
+            : report.Coverage.LegacyRiskPolicyScans > 0 ? L("Severity changes are not compared across older risk policies. Reassess the saved evidence first.", "不跨旧风险规则比较等级变化；请先重新审查保存证据。")
             : L($"{raised} groups have a higher recorded severity; {again} were observed again; {report.NotObservedAgain} were not observed again. These are changes in saved observations, not proof of worsening or repair.",
                 $"{raised} 组记录严重程度升高；{again} 组再次观察；{report.NotObservedAgain} 组本期未再次观察。这些是保存观察的变化，不能单独证明恶化或修复。");
         string nextReview = L("Check the priority items, apply changes only when their conditions are confirmed, then repeat the affected scenario and save verification evidence. Compare the same collection scope next time.",
@@ -116,6 +130,7 @@ public sealed record AuditReportHighlights(
         var plan = finding.EffectiveRemediationPlan;
         var check = plan.Checks?.FirstOrDefault(item => item is not null && !string.IsNullOrWhiteSpace(Local(item.Check, item.CheckZh, chinese)));
         string context = Category(finding.Category, chinese) + L($" · observed on {issue.ObservedDays} scan dates", $" · 在 {issue.ObservedDays} 个扫描日期观察");
+        if (issue.LegacyRiskPolicy) context += L(" · Archived grade; reassessment required", " · 历史分级，需重审");
         if (!string.IsNullOrWhiteSpace(finding.Source) || !string.IsNullOrWhiteSpace(finding.EventId))
         {
             context += " · " + Preview(finding.Source, 80) + " / " + finding.EventId;

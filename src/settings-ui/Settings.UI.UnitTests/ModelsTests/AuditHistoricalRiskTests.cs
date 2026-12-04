@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using Kit.AIHubLib.Models;
+using Kit.AIHubLib.Services;
 using Kit.Settings.UI.Helpers;
 using Kit.Settings.UI.ViewModels;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -17,7 +18,7 @@ namespace ModelsTests;
 public sealed class AuditHistoricalRiskTests
 {
     [TestMethod]
-    public void ExactSavedEvidenceRepairsLegacyShutdownRiskWithoutDuplicatesOrMutation()
+    public void ExactSavedEvidenceRestoresCurrentShutdownAssessmentWithoutDuplicatesOrMutation()
     {
         var (history, saved) = LegacyShutdown();
         var originalFinding = history.Findings.Single();
@@ -137,17 +138,18 @@ public sealed class AuditHistoricalRiskTests
     [TestMethod]
     [DataRow(1)]
     [DataRow(2)]
-    public void PersistedObservedLevelRestoresHighRiskWithoutRawEvents(int level)
+    public void PersistedObservedLevelDoesNotInferHighRiskWithoutRawEvents(int level)
     {
         var (history, _) = LegacyShutdown();
         history.Findings[0].ObservedEventLevel = level;
         history.Findings[0].Severity = "Low";
+        history.HealthScore = 98;
 
         var result = AIHubPageViewModel.ReconcileHistoricalRisk(history);
 
-        Assert.IsTrue(result.Findings.Single().IsHigh);
+        Assert.IsTrue(result.Findings.Single().IsLow);
         Assert.AreEqual(level, result.Findings[0].ObservedEventLevel);
-        Assert.AreEqual(85, result.HealthScore);
+        Assert.AreEqual(98, result.HealthScore);
         Assert.AreEqual("Low", history.Findings[0].Severity);
     }
 
@@ -171,7 +173,7 @@ public sealed class AuditHistoricalRiskTests
         history.Findings[0].ObservedEventLevel = 1;
         var restored = Clone(history);
         Assert.AreEqual(1, restored.Findings.Single().ObservedEventLevel);
-        Assert.IsTrue(AIHubPageViewModel.ReconcileHistoricalRisk(restored).Findings.Single().IsHigh);
+        Assert.IsTrue(AIHubPageViewModel.ReconcileHistoricalRisk(restored).Findings.Single().IsMedium);
 
         const string legacyJson = """
             {"timestamp":"2026-11-28T12:00:00Z","healthScore":94,"findings":[{"title":"Legacy shutdown","eventId":"6008","source":"EventLog","severity":"Medium","eventRef":"item-000001"}]}
@@ -182,6 +184,96 @@ public sealed class AuditHistoricalRiskTests
         Assert.AreEqual("Medium", result.Findings.Single().Severity, "Legacy event IDs alone do not establish an observed Windows level.");
         Assert.IsNull(result.Findings[0].ObservedEventLevel);
         Assert.AreEqual(94, result.HealthScore);
+        Assert.AreEqual(0, legacy.RiskPolicyVersion);
+        Assert.IsTrue(AIHubPageViewModel.RequiresRiskPolicyRefresh(result));
+        Assert.IsFalse(AIHubPageViewModel.HasCurrentRiskAssessment(result));
+    }
+
+    [TestMethod]
+    public void LegacyInflatedAiRiskIsReplacedByCurrentLocalRulesOnlyWithExactEvidence()
+    {
+        var (history, saved) = LegacyApplicationCrash();
+        var result = AIHubPageViewModel.ReconcileHistoricalRisk(history, saved);
+
+        Assert.IsTrue(result.Findings.Single().IsMedium, "An old AI High may have been inflated by the local event-level floor.");
+        Assert.IsFalse(AIHubPageViewModel.IsPersistedAiFinding(result.Findings[0]), "Reassessed local rules must not be represented as a new AI result.");
+        Assert.AreEqual(94, result.HealthScore);
+        Assert.IsTrue(result.RiskReassessedFromSavedEvidence);
+        Assert.IsTrue(AIHubPageViewModel.HasCurrentRiskAssessment(result));
+        Assert.IsTrue(AIHubPageViewModel.RequiresRiskPolicyRefresh(result), "The AI report still requires an actual new review.");
+        Assert.AreEqual(0, result.RiskPolicyVersion);
+        Assert.AreEqual(history.UsedModel, result.UsedModel);
+        Assert.AreEqual(history.AiReportSummary, result.AiReportSummary, "Storage provenance remains the historical report, not a fabricated new AI narrative.");
+        StringAssert.Contains(AIHubPageViewModel.HistoricalRiskPolicyNotice(result, false), "current local rules");
+        Assert.IsTrue(history.Findings.Single().IsHigh, "Presentation must not rewrite the persisted historical object.");
+        Assert.AreEqual(85, history.HealthScore);
+    }
+
+    [TestMethod]
+    public void LegacyRiskWithoutExactEvidenceRemainsHistoricalAndUnknown()
+    {
+        var (history, saved) = LegacyApplicationCrash();
+        saved = saved with { RawEventsTruncated = true };
+
+        var result = AIHubPageViewModel.ReconcileHistoricalRisk(history, saved);
+
+        Assert.IsTrue(result.Findings.Single().IsHigh, "Without exact evidence, a model's intended historical risk cannot be guessed.");
+        Assert.AreEqual(85, result.HealthScore);
+        Assert.IsFalse(result.RiskReassessedFromSavedEvidence);
+        Assert.IsFalse(AIHubPageViewModel.HasCurrentRiskAssessment(result));
+        Assert.IsTrue(AIHubPageViewModel.RequiresRiskPolicyRefresh(result));
+        StringAssert.Contains(AIHubPageViewModel.HistoricalRiskPolicyNotice(result, false), "current risk is unknown");
+    }
+
+    [TestMethod]
+    public void CurrentAiAssessmentKeepsItsGradeWhenExactEvidenceIsReopened()
+    {
+        var (history, saved) = LegacyApplicationCrash();
+        history.RiskPolicyVersion = AuditRiskPolicy.CurrentVersion;
+        history.Findings[0].Severity = "Low";
+        history.HealthScore = 98;
+
+        var result = AIHubPageViewModel.ReconcileHistoricalRisk(history, saved);
+
+        Assert.IsTrue(result.Findings.Single().IsLow);
+        Assert.IsTrue(AIHubPageViewModel.IsPersistedAiFinding(result.Findings[0]));
+        Assert.IsFalse(AIHubPageViewModel.RequiresRiskPolicyRefresh(result));
+        Assert.AreEqual(2, result.Findings[0].ObservedEventLevel);
+    }
+
+    [TestMethod]
+    public void RiskPolicyVersionSurvivesJsonAndArchiveRestoration()
+    {
+        var (history, _) = LegacyShutdown();
+        history.RiskReassessedFromSavedEvidence = true;
+        var restored = Clone(history);
+        Assert.AreEqual(AuditRiskPolicy.CurrentVersion, restored.RiskPolicyVersion);
+        Assert.IsFalse(restored.RiskReassessedFromSavedEvidence, "In-memory evidence verification cannot survive without its saved snapshot.");
+        var archive = new AuditArchiveDay
+        {
+            Scans = [new AuditArchiveScan { RiskPolicyVersion = history.RiskPolicyVersion }],
+        };
+        Assert.AreEqual(AuditRiskPolicy.CurrentVersion, archive.RestoreScans().Single().RiskPolicyVersion);
+    }
+
+    private static (AuditResult History, WeeklyScanSnapshot Saved) LegacyApplicationCrash()
+    {
+        var (history, _) = LegacyShutdown();
+        SecurityEvent[] events = [new(1000, "Application", "Application Error", 2, history.Timestamp.AddDays(-1), "Faulting application name: Wow.exe, version: 1.0.0.0")];
+        history.RiskPolicyVersion = 0;
+        history.EventsScanned = history.AiAnalyzedEvents = 1;
+        history.AiEvidenceFingerprint = AiHubAuditAnalysisService.CreateEvidenceFingerprint(events);
+        history.HealthScore = 85;
+        history.UsedModel = "historical-model";
+        history.Findings =
+        [
+            new()
+            {
+                Title = "WoW crash", Severity = "High", EventId = "1000", LogName = "Application", Source = "Application Error",
+                EventRef = "item-000001", RelatedEventRefs = ["item-000001"], ObservedEventLevel = 2,
+            },
+        ];
+        return (history, new WeeklyScanSnapshot(1, "legacy-app-scan", history.Timestamp, Clone(history), events));
     }
 
     private static (AuditResult History, WeeklyScanSnapshot Saved) LegacyShutdown()
@@ -199,6 +291,7 @@ public sealed class AuditHistoricalRiskTests
             ScanEnd = end,
             EventsScanned = 2,
             HealthScore = 94,
+            RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
             AnalysisOutcome = "ok",
             AiReportSummary = "Legacy summary",
             AiAnalyzedEvents = 2,

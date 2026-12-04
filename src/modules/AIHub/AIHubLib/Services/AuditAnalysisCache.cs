@@ -135,9 +135,23 @@ public sealed partial class AuditAnalysisCache
             }
             bool sameScope = !force && string.Equals(scope, _scope, StringComparison.Ordinal);
             var retained = _identities.Select((identity, index) => (identity, index)).ToDictionary(item => item.identity, item => _cachedAtUtc[item.index], StringComparer.Ordinal);
+            // Carry only in-memory source relationships to the batch planner. An
+            // existing finding or an explicitly affected component can join sources
+            // far outside the five-minute time window, including on a full refresh.
+            var correlatedContexts = _issues.Select(issue => References(issue)
+                .Select(reference => Parse(reference, _identities.Length))
+                .Where(index => index >= 0)
+                .Select(index => _contexts[index])
+                .Concat(summaries is null ? [] : Enumerable.Range(0, summaries.Count)
+                    .Where(index => MentionsAffected(summaries[index], issue.Affected))
+                    .Select(index => contexts[index]))
+                .Distinct(StringComparer.Ordinal).ToArray()).Where(group => group.Length > 1).ToArray();
             return new(scope, identities, contexts.ToArray(), Enumerable.Range(0, identities.Length).Where(index => changedContexts.Contains(contexts[index])).ToArray(), reused, times,
                 sameScope ? _usedModel : string.Empty, sameScope ? _usedRoute : string.Empty,
-                identities.Select(identity => retained.GetValueOrDefault(identity, now)).ToArray());
+                identities.Select(identity => retained.GetValueOrDefault(identity, now)).ToArray())
+            {
+                CorrelatedContexts = correlatedContexts,
+            };
         }
     }
 
@@ -373,6 +387,11 @@ public sealed record AuditAnalysisSnapshot(int Version, string Scope, string[] I
 public sealed record AuditAnalysisPlan(string Scope, string[] Identities, string[] Contexts, int[] RequestedIndices, List<AuditIssue> ReusedIssues, DateTime?[]? EventTimes = null, string UsedModel = "", string UsedRoute = "",
     DateTime[]? CachedAtUtc = null)
 {
+    // Retry checkpoints avoid extra subdivision of remaining context. The relationships
+    // themselves are request metadata and never change the stored cache format.
+    public bool PreserveBatchContext { get; init; }
+    public string[][] CorrelatedContexts { get; init; } = [];
+
     public AuditIssue RestoreReference(AuditIssue issue) => AuditAnalysisCache.Project(issue, reference =>
     {
         int index = AuditAnalysisCache.Parse(reference, RequestedIndices.Length);

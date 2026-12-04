@@ -11,6 +11,9 @@ namespace NetMapLib;
 
 public static class RouteProbe
 {
+    private const int MaximumHops = 24;
+    private const int MaximumConcurrentProbes = 8;
+
     public static async Task TraceAsync(string target, Action<IReadOnlyList<HopResult>> progress, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -56,59 +59,119 @@ public static class RouteProbe
     internal static async Task SampleAsync(Action<IReadOnlyList<HopResult>> progress, Func<int, CancellationToken, Task<(string Ip, double? Elapsed, bool Reached)>> send, TimeSpan interval, CancellationToken token)
     {
         var rows = new List<HopResult>();
-        int terminalTtl = 24;
+        int terminalTtl = MaximumHops;
         while (!token.IsCancellationRequested)
         {
-            for (int ttl = 1; ttl <= terminalTtl; ttl++)
+            int nextTtl = 1;
+            int? reachedTtl = null;
+            var pending = new Dictionary<int, (CancellationTokenSource Cancellation, Task<(string Ip, double? Elapsed, bool Reached)> Completion)>();
+            try
             {
-                token.ThrowIfCancellationRequested();
-                var (ip, elapsed, reached) = await send(ttl, token).ConfigureAwait(false);
-                if (reached)
+                while (nextTtl <= terminalTtl || pending.Count > 0)
                 {
-                    terminalTtl = ttl;
+                    token.ThrowIfCancellationRequested();
+                    while (nextTtl <= terminalTtl && pending.Count < MaximumConcurrentProbes)
+                    {
+                        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        var completion = SendAsync(nextTtl, cancellation.Token);
+                        pending.Add(nextTtl++, (cancellation, completion));
+                        if (completion.IsCompleted)
+                        {
+                            // Consume immediately available replies before probing beyond the destination.
+                            break;
+                        }
+                    }
+
+                    var completed = await Task.WhenAny(pending.Values.Select(probe => probe.Completion)).ConfigureAwait(false);
+                    var attempt = pending.First(probe => ReferenceEquals(probe.Value.Completion, completed));
+                    int ttl = attempt.Key;
+                    pending.Remove(ttl);
+                    using var completedCancellation = attempt.Value.Cancellation;
+                    if (ttl > terminalTtl)
+                    {
+                        // A lower TTL already reached the target; discard speculative replies.
+                        try
+                        {
+                            await completed.ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (completedCancellation.IsCancellationRequested)
+                        {
+                        }
+
+                        continue;
+                    }
+
+                    var (ip, elapsed, reached) = await completed.ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    if (reached)
+                    {
+                        reachedTtl = ttl;
+                        terminalTtl = ttl;
+                        foreach (var probe in pending.Where(probe => probe.Key > ttl))
+                        {
+                            probe.Value.Cancellation.Cancel();
+                        }
+                    }
+                    else if (!reachedTtl.HasValue && ttl == terminalTtl && ip.Length > 0)
+                    {
+                        // A router now answers at the old destination TTL: discover the longer route.
+                        terminalTtl = MaximumHops;
+                    }
+
+                    // Faster downstream replies can be shown while an earlier hop is still pending.
+                    // Unanswered placeholders have Sent=0 until that hop's own probe completes.
+                    while (rows.Count < ttl)
+                    {
+                        rows.Add(new(rows.Count + 1, string.Empty, 0, 0, null, null, false));
+                    }
+
+                    var previous = rows[ttl - 1];
+                    if (ip.Length > 0 && previous.Ip.Length > 0 && ip != previous.Ip)
+                    {
+                        // A changed router starts fresh latency statistics at this TTL.
+                        previous = new(ttl, ip, 0, 0, null, null, false);
+                    }
+
+                    int received = previous.Received + (elapsed.HasValue ? 1 : 0);
+                    double? average = received == 0 ? null : (((previous.AverageMs ?? 0) * previous.Received) + (elapsed ?? 0)) / received;
+                    double? best = elapsed.HasValue ? Math.Min(previous.BestMs ?? elapsed.Value, elapsed.Value) : previous.BestMs;
+                    double? worst = elapsed.HasValue ? Math.Max(previous.WorstMs ?? elapsed.Value, elapsed.Value) : previous.WorstMs;
+                    int failures = elapsed.HasValue ? 0 : Math.Min(3, previous.ConsecutiveFailures + 1);
+                    rows[ttl - 1] = new(ttl, ip.Length > 0 ? ip : previous.Ip, previous.Sent + 1, received, elapsed, average, reached, BestMs: best, WorstMs: worst, ConsecutiveFailures: failures, LastKnownMs: failures < 3 ? elapsed ?? previous.LastMs ?? previous.LastKnownMs : null);
+                    if (reached && rows.Count > ttl)
+                    {
+                        rows.RemoveRange(ttl, rows.Count - ttl);
+                    }
+
+                    progress(rows.ToArray());
                 }
-                else if (ttl == terminalTtl && ip.Length > 0)
+            }
+            finally
+            {
+                foreach (var probe in pending.Values)
                 {
-                    // A router now answers at the old destination TTL: discover the longer route.
-                    terminalTtl = 24;
+                    probe.Cancellation.Cancel();
                 }
 
-                var previous = rows.Count >= ttl ? rows[ttl - 1] : new HopResult(ttl, string.Empty, 0, 0, null, null, false);
-
-                // A changed router at a TTL starts fresh latency statistics for that router.
-                if (ip.Length > 0 && previous.Ip.Length > 0 && ip != previous.Ip)
+                try
                 {
-                    previous = new(ttl, ip, 0, 0, null, null, false);
+                    await Task.WhenAll(pending.Values.Select(probe => probe.Completion)).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Drain all siblings on cancellation or failure without replacing the original error.
                 }
 
-                int received = previous.Received + (elapsed.HasValue ? 1 : 0);
-                double? average = received == 0 ? null : (((previous.AverageMs ?? 0) * previous.Received) + (elapsed ?? 0)) / received;
-                double? best = elapsed.HasValue ? Math.Min(previous.BestMs ?? elapsed.Value, elapsed.Value) : previous.BestMs;
-                double? worst = elapsed.HasValue ? Math.Max(previous.WorstMs ?? elapsed.Value, elapsed.Value) : previous.WorstMs;
-                int failures = elapsed.HasValue ? 0 : Math.Min(3, previous.ConsecutiveFailures + 1);
-                var row = new HopResult(ttl, ip.Length > 0 ? ip : previous.Ip, previous.Sent + 1, received, elapsed, average, reached, BestMs: best, WorstMs: worst, ConsecutiveFailures: failures, LastKnownMs: failures < 3 ? elapsed ?? previous.LastMs ?? previous.LastKnownMs : null);
-                if (rows.Count < ttl)
+                foreach (var probe in pending.Values)
                 {
-                    rows.Add(row);
-                }
-                else
-                {
-                    rows[ttl - 1] = row;
-                }
-
-                if (reached && rows.Count > ttl)
-                {
-                    rows.RemoveRange(ttl, rows.Count - ttl);
-                }
-
-                progress(rows.ToArray());
-                if (reached)
-                {
-                    break;
+                    probe.Cancellation.Dispose();
                 }
             }
 
             await Task.Delay(interval, token).ConfigureAwait(false);
         }
+
+        async Task<(string Ip, double? Elapsed, bool Reached)> SendAsync(int ttl, CancellationToken cancellationToken) =>
+            await send(ttl, cancellationToken).ConfigureAwait(false);
     }
 }

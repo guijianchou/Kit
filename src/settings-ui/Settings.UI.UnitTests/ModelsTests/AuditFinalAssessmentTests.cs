@@ -38,7 +38,7 @@ public sealed class AuditFinalAssessmentTests
     [TestMethod]
     [DataRow(1)]
     [DataRow(2)]
-    public void CompleteReviewCannotDowngradeOrOmitCriticalAndErrorEvidence(int level)
+    public void CompleteReviewCanDowngradeOrDismissOrdinaryCriticalAndErrorEvidence(int level)
     {
         SecurityEvent[] events = [new(9999, "System", "ObservedProvider", level, DateTime.UtcNow, "Observed failure")];
         var rules = AuditRuleEngine.Analyze(events);
@@ -47,13 +47,14 @@ public sealed class AuditFinalAssessmentTests
         var result = AIHubPageViewModel.MergeIssues(rules, [ai], events, replaceReviewedEvidence: true);
 
         Assert.AreEqual(1, result.Count, "An explicit AI finding replaces its local duplicate.");
-        Assert.IsTrue(result[0].IsHigh, "The original Windows level sets the minimum risk even after a complete AI review.");
+        Assert.IsTrue(result[0].IsLow, "Windows event level alone cannot override a validated complete review.");
         Assert.AreEqual(level, result[0].ObservedEventLevel);
         Assert.AreEqual("Low", ai.Severity, "Projection must not mutate the reusable model response.");
         var omitted = AIHubPageViewModel.MergeIssues(rules, [], events, replaceReviewedEvidence: true);
-        Assert.AreEqual(1, omitted.Count, "An empty AI response cannot erase an observed Critical or Error event.");
-        Assert.IsTrue(omitted[0].IsHigh);
-        Assert.AreEqual(level, omitted[0].ObservedEventLevel);
+        Assert.AreEqual(0, omitted.Count, "A complete review can dismiss an ordinary error without a confirmed severe impact.");
+        var partial = AIHubPageViewModel.MergeIssues(rules, [ai], events);
+        Assert.IsTrue(partial.Single().IsMedium, "Incomplete reviews preserve the conservative local interpretation.");
+        CollectionAssert.AreEqual(rules, AIHubPageViewModel.MergeIssues(rules, [], events));
     }
 
     [TestMethod]
@@ -102,7 +103,7 @@ public sealed class AuditFinalAssessmentTests
     }
 
     [TestMethod]
-    public void CompleteReviewRetainsOnlyTheUnreferencedHighRiskPartOfAGroup()
+    public void CompleteReviewCanDismissUnreferencedOrdinaryErrorsWithoutDuplicatingReviewedOccurrences()
     {
         DateTime now = DateTime.UtcNow;
         SecurityEvent[] events =
@@ -114,10 +115,13 @@ public sealed class AuditFinalAssessmentTests
 
         var result = AIHubPageViewModel.MergeIssues(AuditRuleEngine.Analyze(events), [Finding("Low")], events, replaceReviewedEvidence: true);
 
-        Assert.AreEqual(2, result.Count, "One AI finding covers the first error; one local finding preserves the omitted second error.");
-        Assert.IsTrue(result.All(issue => issue.IsHigh));
-        Assert.IsTrue(result.All(issue => issue.ObservedEventLevel == 2));
-        Assert.AreEqual(2, result.Sum(issue => issue.Occurrences), "Covered evidence must not be counted again in the rebuilt local group.");
+        Assert.AreEqual(1, result.Count, "The complete review may dismiss ordinary errors not included among its actionable findings.");
+        Assert.IsTrue(result.Single().IsLow);
+        Assert.AreEqual(2, result.Single().ObservedEventLevel);
+        Assert.AreEqual(1, result.Single().Occurrences);
+        var partial = AIHubPageViewModel.MergeIssues(AuditRuleEngine.Analyze(events), [Finding("Low")], events);
+        Assert.AreEqual(2, partial.Count, "A partial review still retains the local group containing unrepresented errors.");
+        Assert.IsTrue(partial.All(issue => issue.IsMedium));
     }
 
     [TestMethod]
@@ -126,20 +130,20 @@ public sealed class AuditFinalAssessmentTests
         DateTime now = DateTime.UtcNow;
         SecurityEvent[] events =
         [
-            new(9999, "System", "FailingProvider", 2, now, "Error"),
-            new(9999, "System", "WarningProvider", 3, now.AddMinutes(-1), "Warning"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, now, "Unexpected shutdown"),
+            new(41, "System", "WarningProvider", 3, now.AddMinutes(-1), "Warning"),
         ];
         var ai = Finding("Low");
         ai.EventRef = "item-000002";
         ai.RelatedEventRefs = ["item-000002"];
-        ai.EventId = "9999";
+        ai.EventId = "41";
         ai.LogName = "System";
-        ai.Source = "FailingProvider";
+        ai.Source = "Microsoft-Windows-Kernel-Power";
 
         var result = AIHubPageViewModel.MergeIssues(AuditRuleEngine.Analyze(events), [ai], events, replaceReviewedEvidence: true);
 
         Assert.AreEqual(2, result.Count);
-        Assert.IsTrue(result.Single(issue => issue.Source == "FailingProvider").IsHigh, "The unreferenced provider's error remains visible.");
+        Assert.IsTrue(result.Single(issue => issue.Source == "Microsoft-Windows-Kernel-Power").IsHigh, "The unreferenced provider's severe-impact event remains visible.");
         var warning = result.Single(issue => issue.Source == "WarningProvider");
         Assert.AreEqual("Low", warning.Severity, "Model-authored labels cannot attach an unrelated provider's error to a warning.");
         Assert.AreEqual(3, warning.ObservedEventLevel);
@@ -160,7 +164,7 @@ public sealed class AuditFinalAssessmentTests
 
         Assert.AreEqual(1, result.Count);
         Assert.IsTrue(result[0].IsHigh);
-        Assert.AreEqual("Unexpected Kernel Shutdown", result[0].Title, "Valid related refs cannot legitimize a finding with an invalid primary ref.");
+        Assert.AreEqual("Unexpected System Shutdown", result[0].Title, "Valid related refs cannot legitimize a finding with an invalid primary ref.");
         Assert.AreEqual(1, result[0].ObservedEventLevel);
     }
 
@@ -174,14 +178,14 @@ public sealed class AuditFinalAssessmentTests
         var result = AIHubPageViewModel.MergeIssues(AuditRuleEngine.Analyze(events), [ai], events, replaceReviewedEvidence: true);
 
         Assert.AreEqual(1, result.Count);
-        Assert.AreEqual("Unexpected Kernel Shutdown", result[0].Title);
+        Assert.AreEqual("Unexpected System Shutdown", result[0].Title);
         Assert.IsTrue(result[0].IsHigh);
     }
 
     [TestMethod]
     public void CompleteReviewRetainsEventsOutsideTheSelectedInputIncludingRepeatedValues()
     {
-        var repeated = new SecurityEvent(41, "System", "Kernel-Power", 1, DateTime.UtcNow, "Shutdown");
+        var repeated = new SecurityEvent(41, "System", "Microsoft-Windows-Kernel-Power", 1, DateTime.UtcNow, "Shutdown");
         var events = Enumerable.Repeat(repeated, AiHubAuditAnalysisService.MaxEventsPerRequest + 3).ToArray();
         var result = AIHubPageViewModel.MergeIssues(AuditRuleEngine.Analyze(events), [], events, replaceReviewedEvidence: true);
         Assert.AreEqual(1, result.Count);
@@ -208,8 +212,8 @@ public sealed class AuditFinalAssessmentTests
     {
         SecurityEvent[] events =
         [
-            new(41, "System", "Kernel-Power", 1, DateTime.UtcNow, "First shutdown"),
-            new(41, "System", "Kernel-Power", 1, DateTime.UtcNow.AddMinutes(-1), "Second shutdown"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, DateTime.UtcNow, "First shutdown"),
+            new(41, "System", "Microsoft-Windows-Kernel-Power", 1, DateTime.UtcNow.AddMinutes(-1), "Second shutdown"),
         ];
         var rules = AuditRuleEngine.Analyze(events);
         var result = AIHubPageViewModel.MergeIssues(rules, [Finding("Low")], events);
@@ -222,13 +226,53 @@ public sealed class AuditFinalAssessmentTests
     public void EvidenceAbsentFromRecollectionIsNotDismissed()
     {
         var missing = new AuditIssueEnhanced { EventId = "4625", LogName = "Security", Source = "Security-Auditing", Severity = "High" };
-        SecurityEvent[] events = [new(41, "System", "Kernel-Power", 1, DateTime.UtcNow, "Shutdown")];
+        SecurityEvent[] events = [new(41, "System", "Microsoft-Windows-Kernel-Power", 1, DateTime.UtcNow, "Shutdown")];
         var rules = AuditRuleEngine.Analyze(events);
         rules.Add(missing);
         var result = AIHubPageViewModel.MergeIssues(rules, [], events, replaceReviewedEvidence: true);
         Assert.AreEqual(2, result.Count);
         Assert.IsTrue(result.Contains(missing));
         Assert.IsTrue(result.Single(issue => issue.EventId == "41").IsHigh);
+    }
+
+    [TestMethod]
+    public void PartialReviewUsesReferencedApplicationIdentityForLocalSeverityAndCoverage()
+    {
+        DateTime now = DateTime.UtcNow;
+        SecurityEvent[] events =
+        [
+            new(1000, "Application", "Application Error", 2, now, "Faulting application name: Wow.exe, version: 1.0"),
+            new(1000, "Application", "Application Error", 2, now.AddMinutes(-1), "Faulting application name: SearchHost.exe, version: 1.0"),
+        ];
+        var rules = AuditRuleEngine.Analyze(events);
+        Assert.AreEqual(2, rules.Count);
+        var wow = rules.Single(issue => issue.Affected == "Wow.exe");
+        wow.Severity = "High";
+        var ai = Finding("Low");
+        ai.EventRef = "item-000002";
+        ai.RelatedEventRefs = ["item-000002"];
+        ai.Affected = "Wow.exe";
+
+        var result = AIHubPageViewModel.MergeIssues(rules, [ai], events);
+
+        Assert.AreEqual(2, result.Count);
+        Assert.IsTrue(result.Contains(wow), "A reference to SearchHost cannot erase the other application's local group.");
+        Assert.IsTrue(
+            result.Single(AIHubPageViewModel.IsPersistedAiFinding).IsMedium,
+            "The model's affected text cannot attach another application's High interpretation to this referenced crash.");
+    }
+
+    [TestMethod]
+    public void CompleteReviewRetainsOrdinaryErrorsOutsideSelectedInputAtMediumRisk()
+    {
+        var repeated = new SecurityEvent(1000, "Application", "Application Error", 2, DateTime.UtcNow, "Faulting application name: Wow.exe, version: 1.0");
+        var events = Enumerable.Repeat(repeated, AiHubAuditAnalysisService.MaxEventsPerRequest + 3).ToArray();
+
+        var result = AIHubPageViewModel.MergeIssues(AuditRuleEngine.Analyze(events), [], events, replaceReviewedEvidence: true);
+
+        Assert.AreEqual(1, result.Count);
+        Assert.IsTrue(result[0].IsMedium);
+        Assert.AreEqual(3, result[0].Occurrences, "Only the three observations outside the complete review remain local findings.");
     }
 
     [TestMethod]

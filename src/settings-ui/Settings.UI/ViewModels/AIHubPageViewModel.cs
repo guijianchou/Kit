@@ -390,6 +390,7 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
         if (HasAuditData)
         {
             UpdateHealthSummary(HealthScore, HighCount, MediumCount, LowCount);
+            ApplyHistoricalRiskPolicyNotice(_auditOverviewSnapshot);
         }
         else
         {
@@ -526,9 +527,10 @@ public sealed partial class AIHubPageViewModel : Observable, IDisposable, ILiveL
     }
 
     public string HealthScoreLabel => "AIHub_HealthScoreLabel".GetLocalizedOrFallback("Health");
-    public string HealthScoreText => HasAuditData ? HealthScore.ToString(CultureInfo.CurrentCulture) : "—";
+    public bool HasCurrentAuditRisk => HasAuditData && (_auditOverviewSnapshot is null || HasCurrentRiskAssessment(_auditOverviewSnapshot));
+    public string HealthScoreText => HasCurrentAuditRisk ? HealthScore.ToString(CultureInfo.CurrentCulture) : "—";
 
-    public bool IsCriticalScore => HasAuditData && HealthScore < 60 && HighCount > 0;
+    public bool IsCriticalScore => HasCurrentAuditRisk && HealthScore < 60 && HighCount > 0;
     public string FilterHighQuickActionLabel => "AIHub_FilterHighQuickActionLabel".GetLocalizedOrFallback("Filter High findings");
     public string FilterHighQuickActionHint => "AIHub_FilterHighQuickActionHint".GetLocalizedOrFallback("Filter high-severity security and reliability events");
 

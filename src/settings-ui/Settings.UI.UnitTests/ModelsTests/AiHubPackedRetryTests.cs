@@ -54,6 +54,9 @@ public sealed class AiHubPackedRetryTests
         Assert.IsTrue(schema.ValidateOutput(batch, assignedIds));
         Assert.IsTrue(schema.ValidateOutput(schema.MergeBatches([batch]), assignedIds), "Final merge validation must not checkpoint evidence twice.");
         var next = retry.Prepare(plan, "evidence", false);
+        Assert.IsFalse(
+            AiHubAuditAnalysisService.CreateAnalysisOptions(null, next).BalanceBatchesForConcurrency,
+            "A partial retry must preserve its existing evidence context rather than add new boundaries.");
         CollectionAssert.AreEqual(RemainingIndices, next.RequestedIndices);
         Assert.AreEqual(emptyFinding ? 0 : 1, next.ReusedIssues.Count);
         if (!emptyFinding)

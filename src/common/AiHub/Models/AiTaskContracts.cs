@@ -85,6 +85,14 @@ public sealed class AiTaskOptions
     public bool? EnableSubagents { get; set; }
 
     /// <summary>
+    /// Lets a mergeable task balance its independent records across the enabled worker
+    /// budget instead of filling the first batch before starting another. Small inputs
+    /// stay together to avoid unnecessary kernel launches. Input order, opaque IDs and
+    /// the encoded payload limit are preserved; callers must allow batch-local analysis.
+    /// </summary>
+    public bool BalanceBatchesForConcurrency { get; set; }
+
+    /// <summary>
     /// Retains validated batches when an advisory task cannot complete every batch.
     /// Callers must explicitly handle a failed result containing a partial payload.
     /// </summary>
@@ -112,6 +120,9 @@ public sealed record AiTaskProgress(string Stage, string StatusMessage, int Comp
     public int FailedBatches { get; init; }
     public int ActiveBatches { get; init; }
     public int QueuedBatches { get; init; }
+
+    /// <summary>Worker limit at planning time; live admission also honors later service changes.</summary>
+    public int WorkerConcurrencyLimit { get; init; }
     public int? BatchIndex { get; init; }
     public string Route { get; init; } = string.Empty;
     public string Activity { get; init; } = string.Empty;
@@ -212,6 +223,14 @@ public sealed class AiTaskSchema<TInput, TOutput> where TOutput : class
     /// outcome. Observer exceptions do not fail or invalidate the task.
     /// </summary>
     public Action<TOutput>? ReportValidatedBatch { get; init; }
+
+    /// <summary>
+    /// Optional task-owned boundaries where independent evidence may be split when
+    /// balancing. A value N permits a new boundary after the first N input records.
+    /// An empty set keeps existing batch boundaries; null means all are independent.
+    /// Existing record/byte limits still apply even to a larger related evidence group.
+    /// </summary>
+    public Func<IReadOnlyList<TInput>, IReadOnlySet<int>>? GetSafeBatchBoundaries { get; init; }
 
     /// <summary>
     /// Permitted advisory actions. The engine never executes a suggested action.

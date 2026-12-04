@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Kit.AiHub.Contract;
@@ -14,6 +15,8 @@ using Kit.AiHub.Models;
 using Kit.AiHub.Security;
 using Kit.AiHub.Storage;
 using Kit.AiHub.UnitTests.Fixtures;
+using Kit.AIHubLib.Models;
+using Kit.AIHubLib.Services;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 [TestClass]
@@ -131,6 +134,129 @@ public sealed class ConcurrentTaskTests
         Assert.IsTrue(results.All(result => result.CompletedBatches == 3));
         Assert.AreEqual(6, Directory.GetFiles(fixture.RequestRoot, "capture-*.json").Length);
         Assert.AreEqual(2, MaximumConcurrentProcesses(fixture));
+    }
+
+    [TestMethod]
+    [DataRow("codex", 28, 14)]
+    [DataRow("pi", 28, 14)]
+    [DataRow("codex", 70, 35)]
+    [DataRow("pi", 70, 35)]
+    public async Task OptedInScanBalancesPackedInputsAndStartsBothWorkers(string kernel, int records, int recordsPerWorker)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        using TaskAiEngine engine = await CreateEngineAsync(fixture, kernel);
+        using EventWaitHandle gate = CreateGate(fixture, "audit");
+        using var cancellation = new CancellationTokenSource();
+        var progress = new ConcurrentQueue<AiTaskProgress>();
+        Task<AiTaskResult<AiTaskReport>> running = Run(engine, "audit", "audit", records: records,
+            batchSize: 64, balanceBatches: true, progress: new ImmediateProgress(progress.Enqueue), cancellationToken: cancellation.Token);
+        try
+        {
+            await fixture.WaitForFileAsync("two-active.ready");
+            Assert.IsFalse(running.IsCompleted, "Both worker processes must start before either is released.");
+            gate.Set();
+            var result = await running.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.IsTrue(result.IsSuccess, result.ErrorMessage);
+            Assert.AreEqual(2, MaximumConcurrentProcesses(fixture));
+            Assert.AreEqual(2, result.CompletedBatches);
+            Assert.IsTrue(result.Agents.All(agent => agent.InputItemCount == recordsPerWorker && agent.IsValidated));
+            AiTaskProgress plan = progress.Single(value => value.Stage == "Plan");
+            Assert.AreEqual(2, plan.TotalBatches);
+            Assert.AreEqual(2, plan.QueuedBatches);
+            Assert.AreEqual(2, plan.WorkerConcurrencyLimit);
+
+            // Inspect the actual native requests, not only the proposed batch sizes.
+            var ids = ReadCapturedInputIds(fixture).SelectMany(ids => ids).Order(StringComparer.Ordinal).ToArray();
+            CollectionAssert.AreEqual(Enumerable.Range(1, records).Select(index => $"item-{index:D6}").ToArray(), ids,
+                "Balancing must send each original input exactly once under its original evidence ID.");
+        }
+        finally
+        {
+            cancellation.Cancel();
+            gate.Set();
+            await running;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ScanWorkersKeepRelatedEvidenceAcrossTheProposedMidpointTogether(bool allRelated)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        using TaskAiEngine engine = await CreateEngineAsync(fixture, "codex");
+        using EventWaitHandle gate = CreateGate(fixture, "audit");
+        if (allRelated)
+        {
+            gate.Set();
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        var inputs = Enumerable.Range(0, 28).Select(index => new EventAnalysisInput
+        {
+            EventId = index,
+            LogName = "System",
+            Provider = allRelated ? "same-provider" : $"provider-{index}",
+            TimeUtc = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(index).ToString("O", CultureInfo.InvariantCulture),
+            Summary = $"kit-gate-audit evidence-{index}",
+        }).ToArray();
+
+        // Input 14 and 15 belong together even though a count-only split would put
+        // them in different workers. All other evidence is independently dated.
+        inputs[14].TimeUtc = DateTime.Parse(inputs[13].TimeUtc, CultureInfo.InvariantCulture).AddMinutes(1).ToString("O", CultureInfo.InvariantCulture);
+        var packed = AuditEvidencePacking.Create(inputs);
+        var shared = AiTaskReport.CreateSchema(AIHubLibJsonContext.Default.EventAnalysisInput);
+        var schema = new AiTaskSchema<EventAnalysisInput, AiTaskReport>
+        {
+            InputTypeInfo = shared.InputTypeInfo,
+            OutputTypeInfo = shared.OutputTypeInfo,
+            ValidateOutput = shared.ValidateOutput,
+            MergeBatches = shared.MergeBatches,
+            AllowedActions = shared.AllowedActions,
+            GetSafeBatchBoundaries = _ => packed.CreateIndependentBatchBoundaries(),
+        };
+        var running = engine.ExecuteTaskAsync("Sample", "audit", packed.Items, schema,
+            new AiTaskOptions { BatchSize = 64, BalanceBatchesForConcurrency = true, TimeoutSeconds = 25 }, cancellation.Token);
+        try
+        {
+            if (!allRelated)
+            {
+                await fixture.WaitForFileAsync("two-active.ready");
+                gate.Set();
+            }
+
+            var result = await running.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.IsTrue(result.IsSuccess, result.ErrorMessage);
+            Assert.AreEqual(allRelated ? 1 : 2, result.CompletedBatches);
+            string[][] requests = ReadCapturedInputIds(fixture);
+            Assert.IsTrue(requests.Any(ids => ids.Contains("item-000014") && ids.Contains("item-000015")),
+                "A native worker must receive both sides of the related evidence, not just preserve their order.");
+            Assert.AreEqual(28, requests.SelectMany(ids => ids).Distinct(StringComparer.Ordinal).Count());
+        }
+        finally
+        {
+            cancellation.Cancel();
+            gate.Set();
+            await running;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false, true, 28)]
+    [DataRow(true, false, 28)]
+    [DataRow(true, true, 15)]
+    public async Task ScanBalancingPreservesOptOutAndKeepsSmallInputsTogether(bool balance, bool subagents, int records)
+    {
+        using KernelFixture fixture = await KernelFixture.CreateAsync();
+        using TaskAiEngine engine = await CreateEngineAsync(fixture, "codex");
+        using EventWaitHandle gate = CreateGate(fixture, "audit");
+        gate.Set();
+        var result = await Run(engine, "audit", "audit", records: records, batchSize: 64,
+            balanceBatches: balance, enableSubagents: subagents);
+        Assert.IsTrue(result.IsSuccess, result.ErrorMessage);
+        Assert.AreEqual(1, result.TotalBatches);
+        Assert.AreEqual(records, result.Agents.Single().InputItemCount);
+        Assert.AreEqual(1, MaximumConcurrentProcesses(fixture));
     }
 
     [TestMethod]
@@ -452,16 +578,34 @@ public sealed class ConcurrentTaskTests
 
     private static Task<AiTaskResult<AiTaskReport>> Run(TaskAiEngine engine, string taskId, string gate, int routeTimeoutSeconds = 15,
         int records = 1, IProgress<AiTaskProgress>? progress = null, bool? enableSubagents = null,
+        int batchSize = 1, bool balanceBatches = false,
         CancellationToken cancellationToken = default) => engine.ExecuteTaskAsync("Sample", taskId,
             Enumerable.Range(0, records).Select(_ => new TestInput($"kit-gate-{gate}", string.Empty, string.Empty)).ToArray(),
             AiTaskReport.CreateSchema(EngineTestJsonContext.Default.TestInput),
-            new AiTaskOptions { BatchSize = 1, TimeoutSeconds = 25, RouteTimeoutSeconds = routeTimeoutSeconds, Progress = progress, EnableSubagents = enableSubagents }, cancellationToken);
+            new AiTaskOptions
+            {
+                BatchSize = batchSize,
+                BalanceBatchesForConcurrency = balanceBatches,
+                TimeoutSeconds = 25,
+                RouteTimeoutSeconds = routeTimeoutSeconds,
+                Progress = progress,
+                EnableSubagents = enableSubagents,
+            }, cancellationToken);
 
     private static EventWaitHandle CreateGate(KernelFixture fixture, string gate) => new(false, EventResetMode.ManualReset,
         $"Local\\KitAiHubFixture-{Path.GetFileName(fixture.Root)}-kit-gate-{gate}");
 
     private static int MaximumConcurrentProcesses(KernelFixture fixture) =>
         int.Parse(File.ReadAllText(Path.Combine(fixture.Root, "maximum-active.txt")), CultureInfo.InvariantCulture);
+
+    private static string[][] ReadCapturedInputIds(KernelFixture fixture) => Directory.GetFiles(fixture.RequestRoot, "capture-*.json").Select(path =>
+    {
+        using JsonDocument capture = JsonDocument.Parse(File.ReadAllText(path));
+        string prompt = capture.RootElement.GetProperty("Input").GetString()!;
+        int inputStart = prompt.IndexOf("[{\"itemId\":", StringComparison.Ordinal);
+        using JsonDocument input = JsonDocument.Parse(prompt[inputStart..]);
+        return input.RootElement.EnumerateArray().Select(item => item.GetProperty("itemId").GetString()!).ToArray();
+    }).ToArray();
 
     private static bool IsGateProcessRunning(KernelFixture fixture, string gate)
     {

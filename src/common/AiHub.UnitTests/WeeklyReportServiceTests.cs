@@ -14,6 +14,22 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 [TestClass]
 public sealed class WeeklyReportServiceTests
 {
+    [TestMethod]
+    public async Task FastRequiresReassessmentForLegacyGradesWithoutDiscardingSavedEvidence()
+    {
+        using var fixture = new Fixture();
+        var legacy = Audit(End);
+        legacy.RiskPolicyVersion = 0;
+        await fixture.Scans.SaveAsync(legacy, [Raw(End.AddHours(-1))]);
+        var service = fixture.Service((_, _, _) => throw new AssertFailedException("Fast must not collect new events."),
+            (_, _, _) => throw new AssertFailedException("Fast must not call AI."));
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.LoadAsync(WeeklyReportMode.Fast, false, End, "en-US"));
+        StringAssert.Contains(error.Message, "older risk policy");
+        Assert.AreEqual(1, (await fixture.Scans.LoadAsync(End))!.Events.Count);
+        Assert.IsNull(await fixture.Scans.LoadReferenceAsync(End));
+    }
+
     private static readonly DateTimeOffset End = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
 
     [TestMethod]
@@ -583,6 +599,7 @@ public sealed class WeeklyReportServiceTests
 
     private static AuditResult Audit(DateTimeOffset end) => new()
     {
+        RiskPolicyVersion = AuditRiskPolicy.CurrentVersion,
         Timestamp = end.UtcDateTime, ScanStart = end.AddDays(-7).UtcDateTime, ScanEnd = end.UtcDateTime,
         AnalysisOutcome = "ok", UsedModel = "saved-model", CollectionProfile = "rules-v1|extended|System,Application,Setup,ForwardedEvents",
     };

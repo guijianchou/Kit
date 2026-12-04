@@ -9,6 +9,74 @@ using Kit.AiHub.Models;
 
 public sealed partial class TaskAiEngine
 {
+    private const int MinimumRecordsPerParallelWorker = 8;
+
+    private static List<List<PreparedItem>> PlanBatches(List<PreparedItem> items, int batchSize,
+        int workerLimit, bool balance, IReadOnlySet<int>? safeBoundaries)
+    {
+        const int maximumBytes = 96_000;
+        var batches = DynamicBatcher.CreateBatches(items, batchSize, item => item.Size, maximumBytes).ToList();
+        int usefulWorkers = Math.Min(workerLimit, items.Count / MinimumRecordsPerParallelWorker);
+        if (!balance || usefulWorkers < 2)
+        {
+            return batches;
+        }
+
+        // A packed scan frequently fits in one 64-record batch, leaving the other
+        // enabled workers idle. Also avoid a long 64-record worker beside a 6-record
+        // worker. Spread the records across complete worker waves where practical.
+        // Keep complete packed records and their original order: changing an envelope
+        // or reordering by provider would break occurrence references or time context.
+        int plannedBatches = ((batches.Count + usefulWorkers - 1) / usefulWorkers) * usefulWorkers;
+        plannedBatches = Math.Min(plannedBatches, Math.Max(batches.Count, items.Count / MinimumRecordsPerParallelWorker));
+        int balancedSize = Math.Min(batchSize, (items.Count + plannedBatches - 1) / plannedBatches);
+        if (safeBoundaries is null)
+        {
+            return DynamicBatcher.CreateBatches(items, balancedSize, item => item.Size, maximumBytes).ToList();
+        }
+
+        // Preserve all original hard-limit cuts. Every extra or moved cut must be
+        // approved by the task's evidence relationships, so balancing cannot separate
+        // context that previously fitted together in one request.
+        var allowed = new HashSet<int>(safeBoundaries.Where(index => index > 0 && index < items.Count));
+        int originalEnd = 0;
+        foreach (var batch in batches)
+        {
+            originalEnd += batch.Count;
+            allowed.Add(originalEnd);
+        }
+
+        var balanced = new List<List<PreparedItem>>();
+        int start = 0;
+        while (start < items.Count)
+        {
+            int end = start;
+            int bytes = 0;
+            int selected = -1;
+            int target = Math.Min(items.Count, start + balancedSize);
+            while (end < items.Count && end - start < batchSize && bytes + items[end].Size <= maximumBytes)
+            {
+                bytes += items[end++].Size;
+                if (allowed.Contains(end) && (selected < 0 || Math.Abs(end - target) <= Math.Abs(selected - target)))
+                {
+                    selected = end;
+                }
+            }
+
+            if (selected < 0)
+            {
+                return batches;
+            }
+
+            balanced.Add(items.GetRange(start, selected - start));
+            start = selected;
+        }
+
+        // Do not add a short worker or another wave merely to show parallel activity.
+        return balanced.Count <= plannedBatches && balanced.All(batch => batch.Count >= MinimumRecordsPerParallelWorker)
+            ? balanced : batches;
+    }
+
     private sealed record BatchWaiter(Guid RequestId, bool AllowSubagents);
 
     private sealed class AnalysisRun(Guid runId)

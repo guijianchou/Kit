@@ -28,6 +28,7 @@ public sealed class AuditModelProvenanceTests
         Assert.AreEqual(900, options.RouteTimeoutSeconds);
         Assert.IsFalse(options.AllowTimeoutFailover);
         Assert.IsTrue(options.AllowPartialResults);
+        Assert.IsTrue(options.BalanceBatchesForConcurrency);
         Assert.AreSame(progress, options.Progress);
     }
 

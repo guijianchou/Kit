@@ -102,7 +102,8 @@ public sealed partial class AIHubPageViewModel
         : "AIHub_AuditOverviewUnknownRange".GetLocalizedOrFallback("This snapshot has no recorded scan range. Run a full scan to create a period overview.");
 
     public string AuditOverviewScore => HasAuditData
-        ? "AIHub_AuditOverviewScore".FormatLocalized("Health score {0}/100", _auditOverview.HealthScore)
+        ? HasCurrentAuditRisk ? "AIHub_AuditOverviewScore".FormatLocalized("Health score {0}/100", _auditOverview.HealthScore)
+            : PreferChinese() ? $"历史评分 {_auditOverview.HealthScore}/100 · 当前风险未知" : $"Historical score {_auditOverview.HealthScore}/100 · current risk unknown"
         : PreferChinese() ? "所选时段尚无可核验评分" : "No verified score for this period";
 
     public int AuditOverviewHighCount => _auditOverview.High;
@@ -123,7 +124,9 @@ public sealed partial class AIHubPageViewModel
 
     public string AuditOverviewHelpLabel => "AIHub_AuditOverviewHelpLabel".GetLocalizedOrFallback("About these counts");
 
-    public string AuditOverviewStatus => _auditOverview.High > 0
+    public string AuditOverviewStatus => RequiresRiskPolicyRefresh(_auditOverviewSnapshot)
+        ? HistoricalRiskPolicyNotice(_auditOverviewSnapshot, PreferChinese())
+        : _auditOverview.High > 0
         ? "AIHub_AuditOverviewHigh".FormatLocalized("{0} high-priority issue(s) need attention", _auditOverview.High)
         : _auditOverview.Findings > 0
             ? "AIHub_AuditOverviewWarnings".GetLocalizedOrFallback("Review the issues recorded during this period")
@@ -272,11 +275,11 @@ public sealed partial class AIHubPageViewModel
 
     public bool HasOverviewFindings => OverviewFindings.Count > 0;
 
-    public bool IsHealthGood => HasAuditData && HealthScore >= 80;
+    public bool IsHealthGood => HasCurrentAuditRisk && HealthScore >= 80;
 
-    public bool IsHealthWarning => HasAuditData && HealthScore >= 60 && HealthScore < 80;
+    public bool IsHealthWarning => HasCurrentAuditRisk && HealthScore >= 60 && HealthScore < 80;
 
-    public bool IsHealthCritical => HasAuditData && HealthScore < 60;
+    public bool IsHealthCritical => HasCurrentAuditRisk && HealthScore < 60;
 
     public ObservableCollection<AuditIssueEnhanced> RelatedEvidenceFindings { get; } = new();
 
@@ -299,13 +302,16 @@ public sealed partial class AIHubPageViewModel
     public string OverviewHeadline => !HasAuditData
         ? HasAuditRangeCoverage ? (PreferChinese() ? "所选时段需要补全扫描" : "Scan this period to complete its evidence")
             : "AIHub_Fluent_FirstAudit".GetLocalizedOrFallback("Start with your first security audit")
+        : !HasCurrentAuditRisk ? PreferChinese() ? "当前风险待重新评估" : "Current risk needs reassessment"
         : HighCount > 0
             ? HighCount == 1
                 ? "AIHub_AuditPrioritySingle".GetLocalizedOrFallback("1 issue needs priority attention")
                 : "AIHub_AuditPriorityMultiple".FormatLocalized("{0} issues need priority attention", HighCount)
             : HealthVerdict;
 
-    public string OverviewDescription => HasAuditData ? AuditOverviewEvidence : HealthSummaryText;
+    public string OverviewDescription => RequiresRiskPolicyRefresh(_auditOverviewSnapshot)
+        ? HistoricalRiskPolicyNotice(_auditOverviewSnapshot, PreferChinese())
+        : HasAuditData ? AuditOverviewEvidence : HealthSummaryText;
 
     public string AiReadinessCompactText => !IsEnabled
         ? "AIHub_Fluent_ModuleDisabled".GetLocalizedOrFallback("Module disabled")
@@ -325,16 +331,20 @@ public sealed partial class AIHubPageViewModel
         : IsAiAnalyzing
             ? "AIHub_Fluent_Analyzing".GetLocalizedOrFallback("Analyzing")
             : HasAiReport
-                ? AuditPhase == ScanPhase.Failed
+                ? RequiresRiskPolicyRefresh(_auditOverviewSnapshot)
+                    ? PreferChinese() ? "需更新评估" : "Assessment needs update"
+                    : AuditPhase == ScanPhase.Failed
                     ? "AIHub_Fluent_PreviousAnalysis".GetLocalizedOrFallback("Previous analysis retained")
                     : _fluentAiReportPartial
                         ? "AIHub_Fluent_PartialAnalysis".GetLocalizedOrFallback("Partially completed")
                         : "AIHub_Fluent_AnalysisComplete".GetLocalizedOrFallback("Analysis complete")
                 : "AIHub_Fluent_AnalysisPending".GetLocalizedOrFallback("No deep analysis for this result");
 
-    public bool IsAiSummaryCompleted => !IsAuditing && !IsAiAnalyzing && HasAiReport && AuditPhase != ScanPhase.Failed && !_fluentAiReportPartial;
+    public bool IsAiSummaryCompleted => !IsAuditing && !IsAiAnalyzing && HasAiReport && AuditPhase != ScanPhase.Failed
+        && !_fluentAiReportPartial && !RequiresRiskPolicyRefresh(_auditOverviewSnapshot);
 
-    public bool IsAiSummaryCaution => IsAuditing || IsAiAnalyzing || (HasAiReport && (_fluentAiReportPartial || AuditPhase == ScanPhase.Failed));
+    public bool IsAiSummaryCaution => IsAuditing || IsAiAnalyzing
+        || (HasAiReport && (_fluentAiReportPartial || AuditPhase == ScanPhase.Failed || RequiresRiskPolicyRefresh(_auditOverviewSnapshot)));
 
     public bool IsAiSummaryNeutral => !IsAiSummaryCompleted && !IsAiSummaryCaution;
 
@@ -589,6 +599,7 @@ public sealed partial class AIHubPageViewModel
             case nameof(HealthScore):
             case nameof(HighCount):
             case nameof(HasAuditData):
+            case nameof(HasCurrentAuditRisk):
             case nameof(AuditPriorityTitle):
             case nameof(TotalFindings):
                 OnPropertyChanged(nameof(OverviewAuditTimestampText));
@@ -599,6 +610,8 @@ public sealed partial class AIHubPageViewModel
                 OnPropertyChanged(nameof(IsHealthGood));
                 OnPropertyChanged(nameof(IsHealthWarning));
                 OnPropertyChanged(nameof(IsHealthCritical));
+                OnPropertyChanged(nameof(HealthScoreText));
+                OnPropertyChanged(nameof(IsCriticalScore));
                 RefreshAiSummary();
                 break;
             case nameof(IsEnabled):

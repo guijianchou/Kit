@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Kit.AIHubLib.Models;
+using Kit.AIHubLib.Services;
 
 namespace Kit.AIHubLib.Storage;
 
@@ -146,7 +147,8 @@ public sealed class WeeklyScanSnapshotStore
         if (audit.ScanStart is not { } start || audit.ScanEnd is not { } finish) return false;
         DateTime end = Utc(finish);
         return Utc(start) < end && end > requestedEnd.UtcDateTime.AddDays(-7) && end <= requestedEnd.UtcDateTime
-            && end >= _utcNow().UtcDateTime.AddDays(-30) && !audit.EvidenceIncomplete && audit.AnalysisOutcome == "ok";
+            && end >= _utcNow().UtcDateTime.AddDays(-30) && !audit.EvidenceIncomplete && audit.AnalysisOutcome == "ok"
+            && audit.RiskPolicyVersion == AuditRiskPolicy.CurrentVersion;
     }
 
     private static WeeklyScanSnapshot FromHistory(AuditResult audit)

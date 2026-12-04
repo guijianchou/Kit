@@ -977,7 +977,7 @@
                                                         <Ellipse Stroke="{ThemeResource ControlStrokeColorDefaultBrush}" StrokeThickness="6" />
                                                         <ProgressRing IsIndeterminate="False" Value="{x:Bind HealthScoreToDouble(ViewModel.HealthScore), Mode=OneWay}" Maximum="100"
                                                             Width="96" Height="96" Style="{x:Bind HealthScoreRingStyle(ViewModel.HealthScore), Mode=OneWay}"
-                                                            Visibility="{x:Bind ViewModel.HasAuditData, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                            Visibility="{x:Bind ViewModel.HasCurrentAuditRisk, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
                                                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="2">
                                                             <TextBlock x:Name="AuditScoreText" Text="{x:Bind ViewModel.HealthScoreText, Mode=OneWay}" FontSize="{ThemeResource KitFontSize30}" services:TypographyResources.BaseFontSize="30" FontWeight="SemiBold"
                                                                        FontFamily="{StaticResource KitMonoFontFamily}" Typography.NumeralAlignment="Tabular" HorizontalAlignment="Center" />

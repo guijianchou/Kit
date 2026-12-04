@@ -14,6 +14,61 @@ public sealed class PolicyTemplateMigrationTests
     [TestMethod]
     [DataRow(false, "\n")]
     [DataRow(true, "\r\n")]
+    public async Task AuditVersion5MigratesContextualRiskAndPreservesCustomPolicy(bool bom, string newline)
+    {
+        using var fixture = new FixtureDirectory();
+        string data = fixture.PathFor("data");
+        string path = Path.Combine(data, "chains", "security-audit", "AGENTS.md");
+        Write(path, TaskPolicyDefaults.Version5SecurityAuditInstructions, bom, newline);
+        var service = new SecurityPolicyService(data, fixture.PathFor("modules"));
+        string migrated = await service.LoadTaskAgentsPolicyAsync("aihub", "security-audit");
+        Assert.AreEqual(TaskPolicyDefaults.DefaultSecurityAuditInstructions, migrated);
+        StringAssert.Contains(migrated, "version 6");
+        StringAssert.Contains(migrated, "Windows event level is source metadata, not audit risk");
+        StringAssert.Contains(migrated, "exact provider and log");
+        StringAssert.Contains(migrated, "Windows Search/indexing errors");
+        StringAssert.Contains(migrated, "For every High, state the supplied fact");
+        byte[] firstMigration = File.ReadAllBytes(path);
+        service.EnsureDefaultPolicyExists();
+        CollectionAssert.AreEqual(firstMigration, File.ReadAllBytes(path));
+
+        Write(path, TaskPolicyDefaults.Version5SecurityAuditInstructions + "!", bom, newline);
+        byte[] customized = File.ReadAllBytes(path);
+        service.EnsureDefaultPolicyExists();
+        CollectionAssert.AreEqual(customized, File.ReadAllBytes(path), "Edited v5 policies must remain byte-for-byte intact.");
+    }
+
+    [TestMethod]
+    [DataRow(false, "\n")]
+    [DataRow(true, "\r\n")]
+    public async Task AuditVersion4MigratesParallelWorkerPolicyAndPreservesCustomPolicy(bool bom, string newline)
+    {
+        using var fixture = new FixtureDirectory();
+        string data = fixture.PathFor("data");
+        string path = Path.Combine(data, "chains", "security-audit", "AGENTS.md");
+        Write(path, TaskPolicyDefaults.Version4SecurityAuditInstructions, bom, newline);
+
+        var service = new SecurityPolicyService(data, fixture.PathFor("modules"));
+        string migrated = await service.LoadTaskAgentsPolicyAsync("aihub", "security-audit");
+        Assert.AreEqual(TaskPolicyDefaults.DefaultSecurityAuditInstructions, migrated);
+        StringAssert.Contains(migrated, "version 6");
+        StringAssert.Contains(migrated, "host-assigned worker's evidence slice");
+        StringAssert.Contains(migrated, "Review every supplied record");
+        StringAssert.Contains(migrated, "do not spawn agents");
+
+        byte[] firstMigration = File.ReadAllBytes(path);
+        service.EnsureDefaultPolicyExists();
+        CollectionAssert.AreEqual(firstMigration, File.ReadAllBytes(path));
+
+        Write(path, TaskPolicyDefaults.Version4SecurityAuditInstructions.Replace("at most 80 characters", "at most 79 characters", StringComparison.Ordinal), bom, newline);
+        byte[] customized = File.ReadAllBytes(path);
+        service.EnsureDefaultPolicyExists();
+        CollectionAssert.AreEqual(customized, File.ReadAllBytes(path), "An edited v4 AGENTS.md must survive migration byte-for-byte.");
+    }
+
+    [TestMethod]
+    [DataRow(false, "\n")]
+    [DataRow(true, "\r\n")]
     public async Task StructuredAuditPolicyMigratesCompactGroupedEvidenceAndPreservesCustomPolicy(bool bom, string newline)
     {
         using var fixture = new FixtureDirectory();

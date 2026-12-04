@@ -189,6 +189,8 @@ public sealed partial class AIHubPageViewModel
         if (snapshot is not null)
         {
             snapshot.Findings = merged;
+            snapshot.RiskPolicyVersion = AuditRiskPolicy.CurrentVersion;
+            snapshot.RiskReassessedFromSavedEvidence = false;
             snapshot.HealthScore = HealthScore;
             snapshot.EventsScanned = events.Count;
             snapshot.AnalysisOutcome = interim ? "pending" : result.IsPartial ? "partial" : "ok";
@@ -318,7 +320,8 @@ public sealed partial class AIHubPageViewModel
             return;
         }
 
-        var aiFindings = AuditRiskPolicy.OrderFindings((history.Findings ?? []).Where(IsPersistedAiFinding)).ToList();
+        bool outdatedPolicy = RequiresRiskPolicyRefresh(history);
+        var aiFindings = AuditRiskPolicy.OrderFindings((history.Findings ?? []).Where(issue => !outdatedPolicy && IsPersistedAiFinding(issue))).ToList();
 
         ReplaceAiReportFindings(() => aiFindings.Select(issue =>
         {
@@ -334,7 +337,9 @@ public sealed partial class AIHubPageViewModel
         }));
 
         bool isPartial = string.Equals(history.AnalysisOutcome, "partial", StringComparison.OrdinalIgnoreCase);
-        AiReportSummaryText = !string.IsNullOrWhiteSpace(history.AiReportSummary)
+        AiReportSummaryText = outdatedPolicy
+            ? HistoricalRiskPolicyNotice(history, PreferChinese())
+            : !string.IsNullOrWhiteSpace(history.AiReportSummary)
             ? history.AiReportSummary
             : isPartial
                 ? "AIHub_DeepAnalysis_SummaryPartialFormat".FormatLocalized("AI partially completed: retained {0} enhanced finding(s) ({1}).", aiFindings.Count, "partial")
@@ -346,7 +351,7 @@ public sealed partial class AIHubPageViewModel
                 : string.Empty;
         _fluentAiReportPartial = isPartial;
         HasAiReport = true;
-        _auditReportNeedsRefresh = string.IsNullOrEmpty(history.AiAnalysisScope)
+        _auditReportNeedsRefresh = outdatedPolicy || string.IsNullOrEmpty(history.AiAnalysisScope)
             || history.AiAnalysisScope.Contains(":actual:", StringComparison.Ordinal)
             || (!string.IsNullOrEmpty(_knownAuditAnalysisScope) && !string.Equals(history.AiAnalysisScope, _knownAuditAnalysisScope, StringComparison.Ordinal));
         RefreshAuditActions();
@@ -410,6 +415,7 @@ public sealed partial class AIHubPageViewModel
         {
             Timestamp = snapshot.Timestamp,
             HealthScore = snapshot.HealthScore,
+            RiskPolicyVersion = snapshot.RiskPolicyVersion,
             Findings = snapshot.Findings.ToList(),
             EventsScanned = snapshot.EventsScanned,
             ScanStart = snapshot.ScanStart,

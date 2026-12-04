@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Kit.AIHubLib.Services;
 
 namespace Kit.AIHubLib.Models;
 
@@ -12,6 +13,7 @@ public sealed record AuditPeriodCoverage
     public int UnknownCollectionScans { get; init; }
     public bool MixedCollectionProfiles { get; init; }
     public int IncompleteEvidenceScans { get; init; }
+    public int LegacyRiskPolicyScans { get; init; }
     public string ScoreComparisonReason { get; init; } = "unknown-window";
     public IReadOnlyList<string> SkippedChannels { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> LimitedChannels { get; init; } = Array.Empty<string>();
@@ -27,6 +29,7 @@ public sealed record AuditPeriodCoverage
         bool mixedCollection = scans.Where(scan => !string.IsNullOrWhiteSpace(scan.CollectionProfile))
             .Select(scan => scan.CollectionProfile).Distinct(StringComparer.Ordinal).Skip(1).Any();
         int incompleteEvidence = scans.Count(scan => scan.EvidenceIncomplete);
+        int legacyRisk = scans.Count(scan => scan.RiskPolicyVersion != AuditRiskPolicy.CurrentVersion);
         bool incomplete = incompleteEvidence > 0 || scans.Any(scan => scan.SkippedChannels?.Count > 0 || scan.LimitedChannels?.Count > 0
             || scan.AnalysisOutcome is "pending" or "partial" or "failed" or "cancelled");
         // A local rule score and an AI-reviewed score do not represent the same assessment.
@@ -41,7 +44,9 @@ public sealed record AuditPeriodCoverage
             UnknownCollectionScans = unknownCollection,
             MixedCollectionProfiles = mixedCollection,
             IncompleteEvidenceScans = incompleteEvidence,
+            LegacyRiskPolicyScans = legacyRisk,
             ScoreComparisonReason = previousScans.Length == 0 ? "no-baseline"
+                : legacyRisk > 0 ? "legacy-risk-policy"
                 : unknown > 0 ? "unknown-window"
                 : mixed ? "mixed-windows"
                 : unknownCollection > 0 ? "unknown-collection"

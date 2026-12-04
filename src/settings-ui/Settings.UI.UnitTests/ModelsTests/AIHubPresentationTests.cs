@@ -194,7 +194,7 @@ public sealed class AIHubPresentationTests
     [TestMethod]
     public void BackgroundPreparationKeepsCriticalRiskFloorAndInputSnapshot()
     {
-        SecurityEvent[] events = [new(41, "System", "Kernel-Power", 1, DateTime.UtcNow, "Unexpected shutdown")];
+        SecurityEvent[] events = [new(41, "System", "Microsoft-Windows-Kernel-Power", 1, DateTime.UtcNow, "Unexpected shutdown")];
         var rules = AuditRuleEngine.Analyze(events);
         var response = new AuditIssue { Title = "Reviewed shutdown", Severity = "Low", EventRef = "item-000001", RelatedEventRefs = ["item-000001"] };
         var result = new AiHubAuditAnalysisService.AuditAnalysisResult([response], false, null)

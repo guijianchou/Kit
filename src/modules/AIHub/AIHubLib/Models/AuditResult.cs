@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Kit.AIHubLib.Models;
 
@@ -7,6 +8,10 @@ public sealed class AuditResult
 {
     public DateTime Timestamp { get; set; } = DateTime.UtcNow;
     public int HealthScore { get; set; } = 100;
+    // Missing in legacy JSON: the stored grades may have used the event-level floor.
+    public int RiskPolicyVersion { get; set; }
+    [JsonIgnore]
+    public bool RiskReassessedFromSavedEvidence { get; set; }
     public DateTime? ScanStart { get; set; }
     public DateTime? ScanEnd { get; set; }
     public int EventsScanned { get; set; }

@@ -28,7 +28,7 @@ public sealed partial class AIHubPageViewModel
         {
             try
             {
-                // Storage only: never rescan or call a model to restore the risk floor.
+                // Storage only: never rescan or call a model to reconcile an old assessment.
                 await _weeklyScanWriteTask.ConfigureAwait(false);
                 saved = await _weeklyScanStore.LoadAsync(new DateTimeOffset(end.ToUniversalTime())).ConfigureAwait(false);
             }
@@ -59,28 +59,25 @@ public sealed partial class AIHubPageViewModel
             && !string.IsNullOrEmpty(history.AiEvidenceFingerprint)
             && (string.Equals(history.AiEvidenceFingerprint, AiHubAuditAnalysisService.CreateEvidenceFingerprint(saved.Events, "en-US"), StringComparison.Ordinal)
                 || string.Equals(history.AiEvidenceFingerprint, AiHubAuditAnalysisService.CreateEvidenceFingerprint(saved.Events, "zh-CN"), StringComparison.Ordinal));
-        bool hasObservedLevels = history.Findings.Any(finding => finding.ObservedEventLevel.HasValue);
         bool hasPersistedAi = HasPersistedAiAnalysis(history);
+        bool outdatedPolicy = RequiresRiskPolicyRefresh(history);
         if (exactEvidence)
         {
             var rules = AuditRuleEngine.Analyze(saved.Events);
-            history.Findings = hasPersistedAi
+
+            // Older reports saved the post-floor AI grade, not its original grade.
+            // Replaying those findings would perpetuate that irreversible inflation.
+            history.Findings = hasPersistedAi && !outdatedPolicy
                 ? MergeIssues(rules, history.Findings.Where(IsPersistedAiFinding).Cast<AuditIssue>().ToList(), saved.Events,
                     replaceReviewedEvidence: string.Equals(history.AnalysisOutcome, "ok", StringComparison.OrdinalIgnoreCase))
                 : rules;
-        }
-        else if (hasObservedLevels)
-        {
-            foreach (var finding in history.Findings.Where(finding => finding.ObservedEventLevel is 1 or 2))
+            history.RiskReassessedFromSavedEvidence = true;
+            if (!hasPersistedAi)
             {
-                finding.Severity = "High";
+                history.RiskPolicyVersion = AuditRiskPolicy.CurrentVersion;
             }
-        }
-
-        if (exactEvidence || hasObservedLevels)
-        {
             history.HealthScore = HealthScoreCalculator.Calculate(history.Findings);
-            if (hasPersistedAi)
+            if (hasPersistedAi && !outdatedPolicy)
             {
                 history.AiReportSummary = BuildAuditNarrative(history.Findings, history.EventsScanned,
                     Math.Min(history.EventsScanned, history.AiAnalyzedEvents + history.AiReusedEvents), PreferChinese());
@@ -88,5 +85,41 @@ public sealed partial class AIHubPageViewModel
         }
 
         return history;
+    }
+
+    internal static bool RequiresRiskPolicyRefresh(AuditResult history) => history is not null
+        && history.RiskPolicyVersion != AuditRiskPolicy.CurrentVersion;
+
+    internal static bool HasCurrentRiskAssessment(AuditResult history) => history is not null
+        && (!RequiresRiskPolicyRefresh(history) || history.RiskReassessedFromSavedEvidence);
+
+    internal static string HistoricalRiskPolicyNotice(AuditResult history, bool chinese) => !RequiresRiskPolicyRefresh(history)
+        ? string.Empty
+        : history.RiskReassessedFromSavedEvidence
+            ? chinese ? "已按当前规则重新评估保存的原始证据；旧版 AI 风险结论已停用，请更新 AI 报告。"
+                : "Saved evidence was reassessed with current local rules. The old AI risk assessment is no longer applied; update the AI report."
+            : chinese ? "此报告使用旧版风险规则；分数和等级仅作历史记录，当前风险未知。请重新读取证据并更新报告。"
+                : "This report used an older risk policy. Its score and grades are historical; current risk is unknown. Read the evidence again and update the report.";
+
+    private void ApplyHistoricalRiskPolicyNotice(AuditResult history)
+    {
+        if (!RequiresRiskPolicyRefresh(history))
+        {
+            return;
+        }
+        string notice = HistoricalRiskPolicyNotice(history, PreferChinese());
+        _auditReportNeedsRefresh = true;
+        AuditStatusText = AiAnalysisRanText = notice;
+        if (!HasCurrentRiskAssessment(history))
+        {
+            HealthScoreGrade = PreferChinese() ? "未知" : "Unknown";
+            HealthVerdict = PreferChinese() ? "当前风险待重新评估" : "Current risk needs reassessment";
+        }
+        HealthSummaryText = notice;
+        if (HasAiReport)
+        {
+            AiReportSummaryText = notice;
+        }
+        RefreshAiSummary();
     }
 }

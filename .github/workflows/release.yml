@@ -106,7 +106,9 @@ jobs:
           $shouldRelease = 'true'
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_run') {
             $existingJson = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft 2>$null
-            if ($LASTEXITCODE -eq 0) {
+            $releaseExists = ($LASTEXITCODE -eq 0)
+            $global:LASTEXITCODE = 0
+            if ($releaseExists) {
               $existing = $existingJson | ConvertFrom-Json
               if (-not $existing.isDraft) {
                 $shouldRelease = 'false'

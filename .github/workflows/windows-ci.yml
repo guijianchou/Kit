@@ -26,6 +26,23 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Verify version and sparse package alignment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$versionProps = Get-Content -LiteralPath 'src/Version.props' -Raw
+          $version = ([string]$versionProps.Project.PropertyGroup.Version).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "src/Version.props contains an unsupported version '$version'; expected x.y.z."
+          }
+          [xml]$manifest = Get-Content -LiteralPath 'src/PackageIdentity/AppxManifest.xml' -Raw
+          $packageVersion = ([string]$manifest.Package.Identity.Version).Trim()
+          $expectedPackageVersion = "$version.0"
+          if ($packageVersion -ne $expectedPackageVersion) {
+            throw "src/PackageIdentity/AppxManifest.xml version '$packageVersion' does not match src/Version.props ('$expectedPackageVersion')."
+          }
+          Write-Host "Verified Kit version $version matches sparse package manifest $packageVersion."
+
       - name: Set up Visual Studio MSBuild
         uses: microsoft/setup-msbuild@v3
 
@@ -139,7 +156,7 @@ jobs:
         run: |
           $reportDir = Join-Path $env:GITHUB_WORKSPACE 'TestResults/GitHubActions/Settings'
           & pwsh -NoProfile -ExecutionPolicy Bypass -File tools/tests/SettingsUI/Invoke-SettingsUnitTests.ps1 `
-            -MinimumExpectedTests 434 `
+            -MinimumExpectedTests 509 `
             -TimeoutSeconds 300 `
             -ReportRoot $reportDir
           $exitCode = $LASTEXITCODE
@@ -181,7 +198,7 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'x64/Debug/tests/Winget/Winget.UnitTests.exe') `
             --report-trx `
             --results-directory $reportDirectory `
-            --minimum-expected-tests 137
+            --minimum-expected-tests 178
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
@@ -194,7 +211,7 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'x64/Debug/tests/NetMap/NetMap.UnitTests.exe') `
             --report-trx `
             --results-directory $reportDirectory `
-            --minimum-expected-tests 127
+            --minimum-expected-tests 140
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
@@ -253,11 +270,32 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE 'x64/Debug/tests/AiHub/Kit.AiHub.UnitTests.exe') `
             --report-trx `
             --results-directory $reportDirectory `
-            --minimum-expected-tests 622 `
-            --timeout 900s
+            --minimum-expected-tests 975 `
+            --timeout 1200s
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      - name: Run Quick Access, CrashLog, and Diagnostics regression tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet build tools/tests/QuickAccess/SettingsOpenRequestTests.csproj -c Debug --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & dotnet tools/tests/QuickAccess/bin/Debug/net10.0/SettingsOpenRequestTests.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File tools/tests/Logging/Invoke-CrashLogSmoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File tools/tests/Logging/Invoke-DiagnosticsSmoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Tray theme recovery regression tests
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File tools/tests/NativeModules/Invoke-TrayThemeSmoke.ps1 `
+            -IconRoot (Join-Path $env:GITHUB_WORKSPACE 'x64/Debug') `
+            -ReportRoot (Join-Path $env:GITHUB_WORKSPACE 'TestResults/TrayTheme')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify complete Debug delivery
         shell: pwsh
